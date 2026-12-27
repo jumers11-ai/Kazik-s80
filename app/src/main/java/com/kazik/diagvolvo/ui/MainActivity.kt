@@ -39,7 +39,7 @@ class MainActivity : AppCompatActivity() {
     private val dtcAdapter = CardAdapter()
     private val serviceAdapter = CardAdapter()
     private lateinit var service: ServicePage
-    private lateinit var extra: ExtraData
+    private lateinit var extra: ExtraPage
     private val recorder = TripRecorder(this)
     private val prefs by lazy { getSharedPreferences("live", MODE_PRIVATE) }
 
@@ -77,7 +77,7 @@ class MainActivity : AppCompatActivity() {
         ui.rvDtc.layoutManager = LinearLayoutManager(this)
         ui.rvDtc.adapter = dtcAdapter
         service = ServicePage(this)
-        extra = ExtraData(this)
+        extra = ExtraPage(this)
         ui.btnMore.setOnClickListener { extra.menu() }
         ui.rvService.layoutManager = LinearLayoutManager(this)
         ui.rvService.adapter = serviceAdapter

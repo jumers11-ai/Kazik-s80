@@ -13,7 +13,7 @@ import com.kazik.diagvolvo.obd.*
 import kotlinx.coroutines.*
 
 /** Parametry live spoza standardu OBD: Volvo EDC16, DID-y modułów i własne wzory. */
-class ExtraData(private val ui: MainActivity) {
+class ExtraPage(private val ui: MainActivity) {
     private val prefs = ui.getSharedPreferences("dodatkowe", Context.MODE_PRIVATE)
     // Symulacja ma osobną listę, żeby zmyślone parametry nie trafiły do prawdziwego auta.
     private val slot get() = if (ui.sim != null) "demo" else "auto"
