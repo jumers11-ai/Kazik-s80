@@ -25,7 +25,7 @@ SOFTWARE.
 
 ---
 
-Analiza przejazdu, grupy parametrów i porównywanie zrzutów są wzorowane na VolvoDiagToolkit:
+Analiza przejazdu, grupy parametrów, tablica EDC16C31 i porównywanie zrzutów są wzorowane na VolvoDiagToolkit:
 
 MIT License
 

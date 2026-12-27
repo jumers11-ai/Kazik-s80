@@ -24,6 +24,9 @@ class SimulatorLink(private val kind: Kind = Kind.OBDLINK, private val delayMs: 
     private class Mod(val part: String, val bus: Bus, val dtcs: MutableList<IntArray>) {
         var extended = false
         val config = mutableMapOf(0xDA01 to listOf(1, 2, 0, 0x1F), 0xDA02 to (1..12).toList(), 0xDA03 to listOf(7))
+        val live = if (part.startsWith("31343210")) mapOf(0x4028 to { listOf(87) }, 0x4090 to { listOf(0x1F, 0xD8) })
+            else if (part.startsWith("31432316")) mapOf(0xD010 to { (System.currentTimeMillis() / 100 % 65536).toInt().let { listOf(it shr 8, it and 0xFF) } }, 0xD020 to { listOf(5) })
+            else emptyMap()
     }
     private var framing = true
     private var longRequest = mutableListOf<Int>()
@@ -61,7 +64,7 @@ class SimulatorLink(private val kind: Kind = Kind.OBDLINK, private val delayMs: 
             if (kind != Kind.OBDLINK) return listOf("?")
             when (c) {
                 "STI" -> return listOf("STN2255 v5.10.3")
-                "STP33" -> bus = Bus.HS
+                "STP33" -> { bus = Bus.HS; d2 = false }
                 "STP53" -> bus = Bus.MS
                 else -> return listOf("?")
             }
@@ -70,10 +73,12 @@ class SimulatorLink(private val kind: Kind = Kind.OBDLINK, private val delayMs: 
         if (c.startsWith("AT")) {
             if (c.startsWith("ATCAF")) framing = c.endsWith("1")
             if (c.startsWith("ATSH")) header = c.drop(4).toInt(16)
+            if (c.startsWith("ATSP")) d2 = c == "ATSP7"
             if (c == "ATSP6") bus = Bus.HS
             if (c == "ATSPB") bus = Bus.MS
             return listOf("OK")
         }
+        if (d2) return listOf(d2Answer(c.chunked(2).map { it.toInt(16) }))
         val m = mods[header]?.takeIf { it.bus == bus && (bus == Bus.HS || kind != Kind.PLAIN) } ?: return listOf("NO DATA")
         val bytes = c.chunked(2).map { it.toInt(16) }
         val request = if (framing) bytes else when (bytes[0] shr 4) {
@@ -91,6 +96,23 @@ class SimulatorLink(private val kind: Kind = Kind.OBDLINK, private val delayMs: 
         }
         val r = answer(m, request) ?: return listOf("NO DATA")
         return frames(header + 8, r)
+    }
+
+    private var d2 = false
+
+    /** Silnik w protokole Volvo D2, z wartościami zgodnymi z OBD symulatora. */
+    private fun d2Answer(p: List<Int>): String {
+        if (header != 0x0FFFFE || p[1] != 0x11 || p[2] != 0xA6) return "NO DATA"
+        val ecm = mods.getValue(0x7E0)
+        fun obd(pid: Int) = obd(ecm, listOf(1, pid))!!.drop(2)
+        fun two(b: List<Int>) = b[0] * 256 + b[1]
+        val v = when (p[4]) {
+            0x05 -> 3631; 0x2D -> two(obd(0x0C)) / 4; 0x3A -> obd(0x0B)[0] * 10; 0x67 -> 1010
+            0x63 -> two(obd(0x23)); 0x2F -> 721; 0xEC -> 2981
+            0x7E -> obd(0x0B)[0] * 10 + 40; 0x7F -> 4500; 0xA7 -> 5531; 0xB1 -> 5231; 0xAE -> 32; 0x64 -> 3131
+            else -> return "00 40 00 21 CC 11 7F A6 31 00 00 00"
+        }
+        return "00 40 00 21 " + intArrayOf(0xCE, 0x11, 0xE6, 0, p[4], v shr 8, v and 0xFF, 0).hex()
     }
 
     private fun frames(id: Int, r: List<Int>): List<String> {
@@ -111,7 +133,7 @@ class SimulatorLink(private val kind: Kind = Kind.OBDLINK, private val delayMs: 
                     0xF187 -> text(m.part)
                     0xF18A -> text("SYMULATOR")
                     0xF190 -> text(VIN)
-                    else -> m.config[(p[1] shl 8) or p[2]]
+                    else -> m.config[(p[1] shl 8) or p[2]] ?: m.live[(p[1] shl 8) or p[2]]?.invoke()
                 }
                 if (v == null) no(0x31) else listOf(0x62, p[1], p[2]) + v
             }

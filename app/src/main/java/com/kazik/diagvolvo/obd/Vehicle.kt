@@ -40,6 +40,31 @@ class Vehicle(val session: DiagSession) {
         return p.decode(r.drop(2).toIntArray())
     }
 
+    fun extra(p: ExtraParam): Double? {
+        if (p.source == Source.D2) {
+            use(Bus.HS)
+            return p.value(session.readD2(p.tx, p.id))
+        }
+        val r = raw(p.tx, intArrayOf(0x22, p.id shr 8, p.id and 0xFF), p.bus)
+        return p.value(r.drop(3).toIntArray())
+    }
+
+    class Edc16Check(val address: Int, val compared: List<Edc16.Compared>, val verdict: Edc16.Verdict)
+
+    /** Szuka protokołu D2 i sprawdza, czy tablica z V50 pasuje do tego sterownika. Null = brak D2. */
+    fun checkEdc16(): Edc16Check? {
+        use(Bus.HS)
+        fun d2(a: Int, id: Int) = try { session.readD2(a, id) }
+            catch (e: NoResponse) { null } catch (e: NegativeResponse) { IntArray(0) }
+        val address = Edc16.ADDRESSES.firstOrNull { d2(it, 0x05) != null || d2(it, 0x2D) != null } ?: return null
+        val out = Edc16.REFS.mapNotNull { r ->
+            // OBD tuż przed D2, żeby porównywać tę samą chwilę.
+            val obd = try { live(r.pid) } catch (e: NoResponse) { null } catch (e: NegativeResponse) { null } catch (e: BusError) { null }
+            d2(address, r.id)?.let { Formula.parse(r.formula)!!.eval(it) }?.let { Edc16.Compared(r, obd, it) }
+        }
+        return Edc16Check(address, out, Edc16.verdict(out))
+    }
+
     fun vin(): String {
         val r = ecm(intArrayOf(0x09, 0x02))
         return r.drop(3).filter { it in 0x21..0x7E }.map { it.toChar() }.joinToString("")
@@ -72,10 +97,10 @@ class Vehicle(val session: DiagSession) {
     fun clearObd() { ecm(intArrayOf(0x04)) }
 
     /** Kod, który wywołał zapis stop-klatki, i wartości z tej chwili. Null, gdy brak zapisu. */
-    fun freezeFrame(): Pair<String, List<Pair<ObdPid, Double>>>? {
+    fun freezeFrame(pids: List<ObdPid> = ObdPid.values().toList()): Pair<String, List<Pair<ObdPid, Double>>>? {
         val r = ecm(intArrayOf(0x02, 0x02, 0x00))
         if (r.size < 5 || (r[3] == 0 && r[4] == 0)) return null
-        val values = ObdPid.values().mapNotNull { p ->
+        val values = pids.mapNotNull { p ->
             try {
                 val v = ecm(intArrayOf(0x02, p.pid, 0x00))
                 p.decode(v.drop(3).toIntArray())?.let { p to it }
@@ -112,9 +137,10 @@ class Vehicle(val session: DiagSession) {
     }
 
     /** Żądanie z konsoli; magistralę wybiera według znanego adresu modułu. */
-    fun raw(tx: Int, req: IntArray): IntArray {
+    fun raw(tx: Int, req: IntArray, bus: Bus? = null): IntArray {
         allow(tx, req)
-        if (session.autoSwitch)
+        if (bus != null) use(bus)
+        else if (session.autoSwitch)
             use((found + MODULES).firstOrNull { it.tx == tx }?.bus ?: Bus.HS)
         return session.request(tx, req)
     }

@@ -138,7 +138,11 @@ class ProtocolTest {
         assertEquals(1600.0, ObdPid.RAIL.decode(intArrayOf(0x3E, 0x80))!!, 0.001)
         assertNull(ObdPid.DPF_DP.decode(intArrayOf(0, 1, 2)))
         assertNull(ObdPid.RPM.decode(intArrayOf(1)))
-        assertEquals(ObdPid.values().size, ObdPid.values().map { it.pid }.toSet().size)
+        assertEquals(ObdPid.values().size, ObdPid.values().map { it.label }.toSet().size)
+        assertEquals(150.0, ObdPid.BOOST_CMD.decode(intArrayOf(3, 0x12, 0xC0, 0x12, 0x00))!!, 0.001)
+        assertEquals(144.0, ObdPid.BOOST_ACT.decode(intArrayOf(3, 0x12, 0xC0, 0x12, 0x00))!!, 0.001)
+        assertNull(ObdPid.BOOST_ACT.decode(intArrayOf(1, 0x12, 0xC0, 0x12, 0x00)))
+        assertEquals(-0.01, ObdPid.DPF_DP.decode(intArrayOf(1, 0xFF, 0xFF))!!, 0.0001)
     }
 
     @Test fun simulatorEndToEnd() {
@@ -305,6 +309,66 @@ class ProtocolTest {
         assertTrue(r, r.contains("Do 70 °C: 10,0 s") && r.contains("Prawdopodobne od 10,0 s"))
         val keys = ObdPid.values().map { it.name } + BOOST
         assertTrue(PRESETS.values.flatten().all { it in keys })
+    }
+
+    @Test fun formulaParser() {
+        fun f(t: String, vararg b: Int) = Formula.parse(t)?.eval(b)
+        assertEquals(20.26, f("X/10-273,14", 0x0B, 0x76)!!, 0.01)
+        assertEquals(-3.0, f("(A-B)*-1", 5, 2)!!, 0.0)
+        assertEquals(-1.0, f("S", 0xFF, 0xFF)!!, 0.0)
+        assertEquals(-2.5, f("X/16-512", 0x1F, 0xD8)!!, 0.0)
+        assertNull(f("B", 1)); assertNull(f("A/0", 1)); assertNull(f("X"))
+        for (bad in listOf("", "A+", "(A", "A B C)", "2..3", "Z")) assertNull(bad, Formula.parse(bad))
+    }
+
+    @Test fun d2FramesFromRealCar() {
+        // Ramki zapisane na V50 (VolvoDiagToolkit).
+        val r = Recorder("?", "?", emptyList())
+        val link = object : ElmLink by r {
+            override fun command(cmd: String, timeoutMs: Long): List<String> {
+                r.command(cmd)
+                return listOf(when {
+                    cmd == "CD11A60005010000" -> "00 40 00 21 CE 11 E6 00 05 0B 76 00"
+                    cmd.startsWith("CD") -> "NO DATA"
+                    cmd == "010C" -> "7E8 04 41 0C 1A F8"
+                    cmd.startsWith("ST") -> "?"
+                    else -> "OK"
+                })
+            }
+        }
+        val v = Vehicle(DiagSession(link).apply { open() })
+        assertArrayEquals(intArrayOf(0x0B, 0x76), v.session.readD2(0x11, 0x05))
+        assertThrows(NoResponse::class.java) { v.session.readD2(0x11, 0x06) }
+        assertEquals(1726.0, v.live(ObdPid.RPM)!!, 0.0) // powrót do zwykłego OBD
+        val sent = r.sent.dropWhile { it != "ATSP7" }
+        assertTrue(sent.indexOf("ATCAF1") in 0 until sent.indexOf("010C"))
+        assertTrue(sent.indexOf("ATSP6") in 0 until sent.indexOf("010C"))
+    }
+
+    @Test fun edc16TableNeedsProof() {
+        val v = car()
+        val c = v.checkEdc16()!!
+        assertEquals(c.compared.joinToString { "${it.ref.pid} ${it.obd} ${it.volvo}" }, Edc16.Verdict.MATCH, c.verdict)
+        val boost = Edc16.params(c.address, true).first { it.id == 0x7E }
+        assertNotNull(v.extra(boost))
+        assertTrue(ExtraParam.BATTERY.all { v.extra(it) != null })
+        assertNull(scripted().checkEdc16())
+
+        fun cmp(i: Int, obd: Double?, volvo: Double) = Edc16.Compared(Edc16.REFS[i], obd, volvo)
+        // Jedna niezgodna wartość wystarcza, żeby odrzucić całą tablicę.
+        assertEquals(Edc16.Verdict.MISMATCH, Edc16.verdict(listOf(cmp(0, 90.0, 90.0), cmp(3, 100.0, 100.0), cmp(5, 14.0, 14.0), cmp(2, 100.0, 200.0))))
+        assertEquals(Edc16.Verdict.UNSURE, Edc16.verdict(listOf(cmp(0, null, 90.0), cmp(3, null, 100.0), cmp(5, null, 14.0), cmp(2, null, 100.0))))
+        assertEquals(Edc16.Verdict.MISMATCH, Edc16.verdict(listOf(cmp(0, null, 90.0), cmp(3, null, 20.0), cmp(5, null, 14.0), cmp(2, null, 100.0))))
+        assertEquals(Edc16.Verdict.MISMATCH, Edc16.verdict(listOf(cmp(1, 0.0, 0.0), cmp(4, 0.0, 0.0))))
+    }
+
+    @Test fun extraParamStorage() {
+        for (p in ExtraParam.BATTERY + Edc16.params(0x11, false)) {
+            assertEquals(p, ExtraParam.decode(p.encode()))
+            assertNotNull(Formula.parse(p.formula))
+        }
+        val keys = Edc16.params(0x11, true).map { it.key }
+        assertEquals(keys.size, keys.toSet().size)
     }
 
     @Test fun onlyReadsSkipConfirmation() {

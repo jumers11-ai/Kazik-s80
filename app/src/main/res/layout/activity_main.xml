@@ -186,6 +186,10 @@
                 android:paddingHorizontal="9dp">
                 <Button
                     android:id="@+id/btnPick"
+                    android:maxLines="1"
+                    android:paddingStart="2dp"
+                    android:paddingEnd="2dp"
+                    android:textSize="13sp"
                     style="@style/GhostButton"
                     android:layout_width="0dp"
                     android:layout_height="44dp"
@@ -202,9 +206,25 @@
                     android:maxLines="1"
                     android:paddingStart="4dp"
                     android:paddingEnd="4dp"
-                    android:text="● Nagraj CSV"/>
+                    android:text="● CSV"/>
+                <Button
+                    android:id="@+id/btnMore"
+                    android:maxLines="1"
+                    android:paddingStart="2dp"
+                    android:paddingEnd="2dp"
+                    android:textSize="13sp"
+                    style="@style/GhostButton"
+                    android:layout_width="0dp"
+                    android:layout_height="44dp"
+                    android:layout_weight="1"
+                    android:layout_margin="3dp"
+                    android:text="Więcej"/>
                 <Button
                     android:id="@+id/btnLogs"
+                    android:maxLines="1"
+                    android:paddingStart="2dp"
+                    android:paddingEnd="2dp"
+                    android:textSize="13sp"
                     style="@style/GhostButton"
                     android:layout_width="0dp"
                     android:layout_height="44dp"

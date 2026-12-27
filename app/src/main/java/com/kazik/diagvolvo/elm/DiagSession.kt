@@ -44,6 +44,7 @@ class DiagSession(private val link: ElmLink, private val log: (String) -> Unit =
     private var stn = false
     private var msVerified = false
     private var target = -1
+    private var d2 = false
 
     fun open() {
         // Po ATZ adapter restartuje się i może wypisać śmieci - liczy się linia z "ELM"/"OBD".
@@ -68,6 +69,7 @@ class DiagSession(private val link: ElmLink, private val log: (String) -> Unit =
      * trzeba rozłączyć, bo nie wiadomo, do której magistrali jest podpięty.
      */
     fun selectBus(b: Bus) {
+        leaveD2()
         try {
             configure(b)
             // Przy stałym okablowaniu (OBDLink) wystarczy sprawdzić MS-CAN raz na połączenie.
@@ -111,6 +113,7 @@ class DiagSession(private val link: ElmLink, private val log: (String) -> Unit =
     @Synchronized
     fun request(tx: Int, payload: IntArray): IntArray {
         require(payload.size in 1..MAX_REQUEST) { "Żądanie musi mieć 1-$MAX_REQUEST bajtów" }
+        leaveD2()
         select(tx)
         val lines = if (payload.size <= 7) at(line(payload.toList())) else sendLong(tx, payload)
         val sid = payload[0]
@@ -125,6 +128,45 @@ class DiagSession(private val link: ElmLink, private val log: (String) -> Unit =
         }
         ElmFrames.error(lines)?.let { throw BusError("adapter: $it") }
         throw NoResponse(if (pending) "moduł jeszcze przetwarza żądanie" else "brak odpowiedzi modułu")
+    }
+
+    /**
+     * Odczyt protokołem Volvo D2 (usługa A6, tylko czytanie): jedna ramka 29-bitowa
+     * na 0x000FFFFE i jedna odpowiedź. Tak VIDA czyta EDC16C31 w starszych Volvo.
+     */
+    @Synchronized
+    fun readD2(address: Int, id: Int): IntArray {
+        if (bus != Bus.HS) throw NoResponse("wymaga HS-CAN")
+        if (!d2) {
+            d2 = true // ustawione przed komendami, żeby błąd w połowie też został posprzątany
+            target = -1
+            must("ATSP7") // 29 bit, 500 kbit/s
+            must("ATCAF0")
+            must("ATCP00")
+            must("ATSH0FFFFE")
+            must("ATCF00000021") // odpowiedzi silnika kończą się na 0021
+            must("ATCM0000FFFF")
+        }
+        val lines = at(line(listOf(0xCD, address, 0xA6, id shr 8, id and 0xFF, 0x01, 0, 0)))
+        for (l in lines) {
+            val s = l.uppercase().replace(" ", "")
+            if (s.length != 24 || !s.all { it in '0'..'9' || it in 'A'..'F' }) continue
+            val d = s.drop(8).chunked(2).map { it.toInt(16) }
+            val n = d[0] - 0xC8
+            if (n !in 3..7 || d[1] != address) continue
+            if (d[2] == 0x7F && d[3] == 0xA6) throw NegativeResponse(0xA6, if (n >= 4) d[4] else 0x10)
+            if (n >= 5 && d[2] == 0xE6 && d[3] == id shr 8 && d[4] == id and 0xFF)
+                return d.subList(5, 1 + n).toIntArray()
+        }
+        ElmFrames.error(lines)?.let { throw BusError("adapter: $it") }
+        throw NoResponse("brak odpowiedzi w protokole D2")
+    }
+
+    private fun leaveD2() {
+        if (!d2) return
+        must("ATCAF1")
+        configure(Bus.HS)
+        d2 = false
     }
 
     /** ELM327 nie dzieli długich żądań, więc ramki ISO-TP składamy sami w trybie ATCAF0. */

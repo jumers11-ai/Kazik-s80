@@ -68,7 +68,7 @@ class TripRecorder(private val ui: MainActivity) {
 
     fun showList() {
         val files = dir.listFiles().orEmpty().filter { it != file || !active }.sortedByDescending { it.name }
-        if (files.isEmpty()) return ui.toast("Brak nagrań. Użyj przycisku „Nagraj CSV”.")
+        if (files.isEmpty()) return ui.toast("Brak nagrań. Użyj przycisku „CSV”.")
         AlertDialog.Builder(ui).setTitle("Nagrania")
             .setItems(files.map { "${it.name}  (${it.length() / 1024 + 1} kB)" }.toTypedArray()) { _, i -> show(files[i]) }
             .show()

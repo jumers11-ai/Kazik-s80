@@ -13,10 +13,10 @@ const val BOOST = "BOOST"
 
 /** Zestawy podpowiadane w wyborze danych. */
 val PRESETS: Map<String, Set<String>> = linkedMapOf(
-    "Turbo" to setOf("RPM", "LOAD", "PEDAL_D", "MAP", BOOST, "MAF"),
-    "DPF i EGR" to setOf("RPM", "SPEED", "COOLANT", "EGT", "DPF_DP", "DPF_TEMP", "EGR", "EGR_ERROR", "MAF"),
-    "Paliwo i wtrysk" to setOf("RPM", "LOAD", "RAIL", "RAIL_ABS", "FUEL_RATE", "INJ_TIMING"),
-    "Temperatury" to setOf("COOLANT", "OIL_TEMP", "IAT", "AMBIENT", "EGT", "DPF_TEMP", "CAT_TEMP")
+    "Turbo" to setOf("RPM", "LOAD", "PEDAL_D", "MAP", BOOST, "MAF", "BOOST_CMD", "BOOST_ACT", "VGT_CMD", "VGT_ACT"),
+    "DPF i EGR" to setOf("RPM", "SPEED", "COOLANT", "EGT", "DPF_DP", "DPF_TEMP", "EGR", "EGR_ACT", "EGR_ERROR", "MAF", "REGEN"),
+    "Paliwo i wtrysk" to setOf("RPM", "LOAD", "RAIL", "RAIL_ABS", "RAIL_CMD", "FUEL_RATE", "INJ_TIMING"),
+    "Temperatury" to setOf("COOLANT", "OIL_TEMP", "FUEL_TEMP", "CAC_TEMP", "IAT", "AMBIENT", "EGT", "DPF_TEMP", "CAT_TEMP")
 )
 
 /** CSV otwierany wprost w polskim Excelu: średnik, przecinek dziesiętny, UTF-8 z BOM. */

@@ -8,12 +8,11 @@ import androidx.recyclerview.widget.RecyclerView
 import com.kazik.diagvolvo.R
 import com.kazik.diagvolvo.databinding.ItemCardBinding
 import com.kazik.diagvolvo.databinding.ItemLiveBinding
-import com.kazik.diagvolvo.obd.ObdPid
 import java.util.Locale
 
-/** Kafelek danych live; [pid] = null oznacza wartość wyliczaną (doładowanie). */
+/** Kafelek danych live; [key] to nazwa ObdPid, BOOST albo klucz ExtraParam. */
 data class LiveItem(
-    val pid: ObdPid?, val label: String, val unit: String,
+    val key: String, val label: String, val unit: String,
     val min: Double, val max: Double, var value: Double? = null
 )
 
@@ -28,8 +27,8 @@ class LiveAdapter : RecyclerView.Adapter<LiveAdapter.VH>() {
     @SuppressLint("NotifyDataSetChanged")
     fun submit(list: List<LiveItem>) { items = list; notifyDataSetChanged() }
 
-    fun update(pid: ObdPid?, value: Double?) {
-        val i = items.indexOfFirst { it.pid == pid }
+    fun update(key: String, value: Double?) {
+        val i = items.indexOfFirst { it.key == key }
         if (i >= 0) { items[i].value = value; notifyItemChanged(i) }
     }
 

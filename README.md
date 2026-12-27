@@ -18,8 +18,10 @@ wersji trzeba odinstalować poprzednią.
 
 ## Funkcje
 
-- **Live:** ponad 40 PID-ów SAE J1979 i wyliczane doładowanie. Wybierasz, które widać (także zestawy: turbo,
+- **Live:** ponad 50 parametrów SAE J1979 i wyliczane doładowanie. Wybierasz, które widać (także zestawy: turbo,
   DPF i EGR, paliwo, temperatury), i nagrywasz je do CSV. Nagranie można przeanalizować w aplikacji.
+- **Więcej danych:** wykrywanie danych Volvo EDC16C31 (włączane tylko po zgodności z OBD), stan
+  akumulatora z CEM, wyszukiwanie zmieniających się DID i własne parametry ze wzorem.
 - **Moduły:** skan znanych modułów i pełny skan adresów, identyfikacja, kody każdego modułu,
   odczyt i przeszukiwanie DID.
 - **Kody:** zapisane i oczekujące kody OBD, kody modułów (UDS), stop-klatka, kasowanie.
