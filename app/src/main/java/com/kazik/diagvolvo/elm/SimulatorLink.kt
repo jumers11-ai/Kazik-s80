@@ -16,7 +16,18 @@ class SimulatorLink(private val kind: Kind = Kind.OBDLINK, private val delayMs: 
 
     override val name = "Symulacja"
 
-    private class Mod(val part: String, val bus: Bus, val dtcs: MutableList<IntArray>)
+    /** Stan silnika, żeby dało się przećwiczyć także funkcje serwisowe. */
+    enum class Drive(val label: String) { DRIVING("jazda"), IDLE("bieg jałowy"), IGNITION("sam zapłon") }
+
+    @Volatile var drive = Drive.DRIVING
+
+    private class Mod(val part: String, val bus: Bus, val dtcs: MutableList<IntArray>) {
+        var extended = false
+        val config = mutableMapOf(0xDA01 to listOf(1, 2, 0, 0x1F), 0xDA02 to (1..12).toList(), 0xDA03 to listOf(7))
+    }
+    private var framing = true
+    private var longRequest = mutableListOf<Int>()
+    private var longSize = 0
 
     private val mods = mapOf(
         0x7E0 to Mod("31432316 AA", Bus.HS, mutableListOf(
@@ -57,13 +68,28 @@ class SimulatorLink(private val kind: Kind = Kind.OBDLINK, private val delayMs: 
             return listOf("OK")
         }
         if (c.startsWith("AT")) {
+            if (c.startsWith("ATCAF")) framing = c.endsWith("1")
             if (c.startsWith("ATSH")) header = c.drop(4).toInt(16)
             if (c == "ATSP6") bus = Bus.HS
             if (c == "ATSPB") bus = Bus.MS
             return listOf("OK")
         }
         val m = mods[header]?.takeIf { it.bus == bus && (bus == Bus.HS || kind != Kind.PLAIN) } ?: return listOf("NO DATA")
-        val r = answer(m, c.chunked(2).map { it.toInt(16) }) ?: return listOf("NO DATA")
+        val bytes = c.chunked(2).map { it.toInt(16) }
+        val request = if (framing) bytes else when (bytes[0] shr 4) {
+            1 -> {
+                longSize = ((bytes[0] and 0xF) shl 8) or bytes[1]
+                longRequest = bytes.drop(2).toMutableList()
+                return listOf("%03X 30 00 05 AA AA AA AA AA".format(header + 8))
+            }
+            2 -> {
+                longRequest += bytes.drop(1)
+                if (longRequest.size < longSize) return listOf("NO DATA")
+                longRequest.take(longSize)
+            }
+            else -> return listOf("NO DATA")
+        }
+        val r = answer(m, request) ?: return listOf("NO DATA")
         return frames(header + 8, r)
     }
 
@@ -85,26 +111,45 @@ class SimulatorLink(private val kind: Kind = Kind.OBDLINK, private val delayMs: 
                     0xF187 -> text(m.part)
                     0xF18A -> text("SYMULATOR")
                     0xF190 -> text(VIN)
-                    0xDA01 -> listOf(1, 2, 0, 0x1F)
-                    else -> null
+                    else -> m.config[(p[1] shl 8) or p[2]]
                 }
                 if (v == null) no(0x31) else listOf(0x62, p[1], p[2]) + v
             }
             0x19 -> listOf(0x59, 0x02, 0xFF) + m.dtcs.flatMap { it.toList() }
             0x14 -> { m.dtcs.clear(); listOf(0x54) }
+            0x10 -> { m.extended = p[1] == 3; listOf(0x50, p[1], 0x00, 0x32, 0x01, 0xF4) }
+            0x11 -> { m.extended = false; listOf(0x51, p[1]) }
+            0x2E -> {
+                val did = (p[1] shl 8) or p[2]
+                when {
+                    !m.extended -> no(0x7F)
+                    did == 0xDA03 -> no(0x33) // udaje DID wymagający kodu Volvo
+                    did !in m.config -> no(0x31)
+                    else -> { m.config[did] = p.drop(3); listOf(0x6E, p[1], p[2]) }
+                }
+            }
+            0x31 -> when {
+                !m.extended -> no(0x7F)
+                p[2] != 0x02 || p[3] != 0x03 -> no(0x31) // w symulacji istnieje tylko procedura 0203
+                else -> listOf(0x71, p[1], p[2], p[3], 0x00)
+            }
             else -> if (header == 0x7E0) obd(m, p) ?: no(0x12) else no(0x11)
         }
     }
 
     private fun obd(m: Mod, p: List<Int>): List<Int>? {
         val t = (System.currentTimeMillis() - t0) / 1000.0
-        val rpm = 850 + 900 * (1 + sin(t / 3))
+        val rpm = when (drive) {
+            Drive.DRIVING -> 850 + 900 * (1 + sin(t / 3))
+            Drive.IDLE -> 800.0
+            Drive.IGNITION -> 0.0
+        }
         fun w(v: Double) = v.toInt().let { listOf(it shr 8 and 0xFF, it and 0xFF) }
         val live = mapOf(
             0x01 to listOf(if (m.dtcs.isEmpty()) 0 else 0x80 or m.dtcs.size, 0x0E, 0xC8, 0x40),
             0x04 to listOf((90 + 60 * sin(t / 3)).toInt()), 0x05 to listOf(130),
-            0x0B to listOf((100 + 60 * (rpm - 850) / 1800).toInt()), 0x0C to w(rpm * 4),
-            0x0D to listOf((rpm / 40).toInt()), 0x0F to listOf(65), 0x10 to w(rpm * 1.2),
+            0x0B to listOf((100 + 60 * maxOf(0.0, rpm - 850) / 1800).toInt()), 0x0C to w(rpm * 4),
+            0x0D to listOf(if (drive == Drive.DRIVING) (rpm / 40).toInt() else 0), 0x0F to listOf(65), 0x10 to w(rpm * 1.2),
             0x23 to w(rpm * 1.5), 0x2C to listOf(60), 0x2F to listOf(170), 0x33 to listOf(101),
             0x42 to w(14100 + 50 * sin(t)), 0x46 to listOf(52), 0x5C to listOf(135)
         )

@@ -37,9 +37,17 @@ class MainActivity : AppCompatActivity() {
     private val liveAdapter = LiveAdapter()
     private val moduleAdapter = CardAdapter()
     private val dtcAdapter = CardAdapter()
+    private val serviceAdapter = CardAdapter()
+    private lateinit var service: ServicePage
+    private val recorder = TripRecorder(this)
+    private val prefs by lazy { getSharedPreferences("live", MODE_PRIVATE) }
 
     private var devices: List<BluetoothDevice> = emptyList()
-    private var car: Vehicle? = null
+    internal var car: Vehicle? = null
+        private set
+    /** Symulowane auto albo null przy prawdziwym adapterze. */
+    internal var sim: SimulatorLink? = null
+        private set
     private var livePids: List<ObdPid> = emptyList()
     private var tab = 0
 
@@ -67,6 +75,9 @@ class MainActivity : AppCompatActivity() {
         ui.rvModules.adapter = moduleAdapter
         ui.rvDtc.layoutManager = LinearLayoutManager(this)
         ui.rvDtc.adapter = dtcAdapter
+        service = ServicePage(this)
+        ui.rvService.layoutManager = LinearLayoutManager(this)
+        ui.rvService.adapter = serviceAdapter
 
         tabs().forEachIndexed { i, b -> b.setOnClickListener { showTab(i) } }
         ui.btnRefresh.setOnClickListener { checkPermission() }
@@ -77,6 +88,9 @@ class MainActivity : AppCompatActivity() {
         ui.btnReadDtc.setOnClickListener { readDtcs() }
         ui.btnClearDtc.setOnClickListener { chooseClear() }
         ui.btnFreeze.setOnClickListener { readFreezeFrame() }
+        ui.btnPick.setOnClickListener { pickLive() }
+        ui.btnRecord.setOnClickListener { toggleRecording() }
+        ui.btnLogs.setOnClickListener { recorder.showList() }
         ui.btnSend.setOnClickListener { sendConsole() }
         ui.btnCancel.setOnClickListener { opJob?.cancel() }
 
@@ -86,6 +100,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        recorder.stop()
         car?.session?.close()
         super.onDestroy()
     }
@@ -120,14 +135,14 @@ class MainActivity : AppCompatActivity() {
     private fun connect() {
         val pos = ui.spinnerDevices.selectedItemPosition
         val device = devices.getOrNull(pos)
-        val sim = SimulatorLink.Kind.values().getOrElse(pos - devices.size) { SimulatorLink.Kind.OBDLINK }
+        val kind = SimulatorLink.Kind.values().getOrElse(pos - devices.size) { SimulatorLink.Kind.OBDLINK }
         ui.btnConnect.isEnabled = false
         ui.btnConnect.text = "Łączę…"
         lifecycleScope.launch {
             var link: ElmLink? = null
             try {
                 val (v, pids) = withContext(Dispatchers.IO) {
-                    val l = if (device == null) SimulatorLink(sim) else BluetoothLink(device)
+                    val l = if (device == null) SimulatorLink(kind) else BluetoothLink(device)
                     link = l
                     val v = Vehicle(DiagSession(l, ::log).apply { open() })
                     // Adapter bywa gotowy, gdy auto śpi - połączenie ma sens także bez odpowiedzi ECM.
@@ -138,7 +153,9 @@ class MainActivity : AppCompatActivity() {
                     v to pids
                 }
                 car = v
+                sim = link as? SimulatorLink
                 setLivePids(pids)
+                renderService()
                 ui.btnConnect.text = "Rozłącz"
                 status(if (pids == null) "● Brak ECM" else "● ${v.session.name}",
                     if (pids == null) Tone.WARN else Tone.OK)
@@ -161,27 +178,106 @@ class MainActivity : AppCompatActivity() {
 
     private fun setLivePids(supported: Set<Int>?) {
         livePids = ObdPid.values().filter { supported != null && it.pid in supported }
-        val items = livePids.map { LiveItem(it, it.label, it.unit, it.min, it.max) }.toMutableList()
-        if (ObdPid.MAP in livePids && ObdPid.BARO in livePids)
-            items.add(minOf(2, items.size), LiveItem(null, "Doładowanie (MAP − atm.)", "bar", -1.0, 2.0))
-        liveAdapter.submit(items)
-        ui.tvLiveEmpty.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
+        showLive()
     }
 
+    private fun hasBoost() = ObdPid.MAP in livePids && ObdPid.BARO in livePids
+
+    /** Wszystko, co obsługuje auto; doładowanie jest wyliczane z dwóch PID-ów. */
+    private fun available(): List<LiveItem> {
+        val items = livePids.map { LiveItem(it, it.label, it.unit, it.min, it.max) }.toMutableList()
+        if (hasBoost()) items.add(minOf(2, items.size), LiveItem(null, "Doładowanie (MAP − atm.)", "bar", -1.0, 2.0))
+        return items
+    }
+
+    private fun key(i: LiveItem) = i.pid?.name ?: BOOST
+    // Zapisujemy ukryte, a nie wybrane: PID-y nowego auta są wtedy domyślnie widoczne.
+    private fun hidden(): Set<String> = prefs.getStringSet("ukryte", emptySet()).orEmpty()
+    private fun shown() = hidden().let { h -> available().filter { key(it) !in h } }
+
+    private fun showLive() {
+        val items = shown()
+        liveAdapter.submit(items)
+        ui.tvLiveEmpty.text = when {
+            livePids.isEmpty() -> "Połącz się z autem. Zobaczysz tu parametry, które obsługuje sterownik silnika."
+            items.isEmpty() -> "Nie wybrano żadnych danych. Naciśnij „Wybierz”."
+            else -> "Wybrano ${items.size} z ${available().size}. Mniej danych to szybsze odświeżanie."
+        }
+    }
+
+    private fun pickLive() {
+        if (recorder.active) return toast("Najpierw zatrzymaj nagrywanie")
+        val all = available()
+        if (all.isEmpty()) return toast("Najpierw połącz się z autem")
+        val h = hidden()
+        val on = BooleanArray(all.size) { key(all[it]) !in h }
+        fun save(selected: (Int) -> Boolean) {
+            // Ustawienia PID-ów, których to auto nie zgłasza, zostają bez zmian.
+            val keys = all.map { key(it) }
+            val next = h.filter { it !in keys }.toSet() + keys.filterIndexed { i, _ -> !selected(i) }
+            prefs.edit().putStringSet("ukryte", next).apply()
+            showLive()
+            poll()
+        }
+        AlertDialog.Builder(this).setTitle("Dane rzeczywiste")
+            .setMultiChoiceItems(all.map { it.label }.toTypedArray(), on) { _, i, c -> on[i] = c }
+            .setPositiveButton("Pokaż") { _, _ -> save { on[it] } }
+            .setNegativeButton("Anuluj", null)
+            .setNeutralButton("Zestawy") { _, _ ->
+                val names = listOf("Wszystkie") + PRESETS.keys
+                AlertDialog.Builder(this).setTitle("Zestawy danych").setItems(names.toTypedArray()) { _, n ->
+                    val set = PRESETS[names[n]]
+                    val hits = all.indices.filter { set == null || key(all[it]) in set }
+                    if (hits.isEmpty()) toast("Auto nie obsługuje danych z tego zestawu") else save { it in hits }
+                }.show()
+            }.show()
+    }
+
+    private fun toggleRecording() {
+        if (recorder.active) return finishRecording()
+        val v = car ?: return toast("Najpierw połącz się z autem")
+        val items = shown()
+        if (items.isEmpty()) return toast("Wybierz dane do nagrania")
+        if (!hsReady(v)) return toast("Nagrywanie działa tylko na HS-CAN")
+        recorder.start(items.map { LogColumn(key(it), it.label, it.unit) })
+        if (!recorder.active) return
+        ui.btnRecord.text = "■ Zatrzymaj"
+        toast("Nagrywam. Nie zamykaj aplikacji i nie wygaszaj ekranu.")
+        poll()
+    }
+
+    private fun finishRecording() {
+        val f = recorder.stop() ?: return
+        ui.btnRecord.text = "● Nagraj CSV"
+        recorder.show(f)
+    }
+
+    internal fun renderService() = serviceAdapter.submit(service.cards())
+
     private fun disconnect() {
-        pollJob?.cancel()
-        opJob?.cancel()
-        car?.session?.close()
-        showDisconnected()
+        finishRecording()
+        val v = car ?: return
+        val op = opJob
+        ui.btnConnect.isEnabled = false
+        lifecycleScope.launch {
+            pollJob?.cancelAndJoin()
+            op?.cancelAndJoin() // procedura serwisowa musi zdążyć wysłać zatrzymanie
+            v.session.close()
+            if (car === v) showDisconnected()
+            ui.btnConnect.isEnabled = true
+        }
     }
 
     private fun showDisconnected() {
+        finishRecording()
         car = null
+        sim = null
         idents.clear()
         dtcs = emptyList(); dtcNotes = emptyList(); dtcRead = false
         setLivePids(null)
         renderModules()
         renderDtcs()
+        renderService()
         ui.btnConnect.text = "Połącz"
         status("● Rozłączono", Tone.BAD)
     }
@@ -194,30 +290,48 @@ class MainActivity : AppCompatActivity() {
 
     // ---------------------------------------------------- współdzielenie łącza
 
-    /** Dane live są czytane tylko na widocznej zakładce i nigdy równolegle z inną operacją. */
+    /** Dane live są czytane na widocznej zakładce lub podczas nagrywania, nigdy równolegle z operacją. */
     private fun poll() {
+        // Zmiana zakładki nie może zrobić dziury w nagraniu.
+        if (recorder.active && pollJob?.isActive == true) return
         pollJob?.cancel()
         val v = car ?: return
-        if (tab != 0 || livePids.isEmpty() || !hsReady(v) || opJob?.isActive == true) return
+        if ((tab != 0 && !recorder.active) || !hsReady(v) || opJob?.isActive == true) return
+        val items = shown()
+        if (items.isEmpty()) return
+        val boost = items.any { it.pid == null }
+        val pids = livePids.filter { p -> items.any { it.pid == p } || (boost && (p == ObdPid.MAP || p == ObdPid.BARO)) }
         pollJob = lifecycleScope.launch {
+            val misses = mutableMapOf<ObdPid, Int>()
+            var round = 0
             try {
                 while (isActive) {
-                    var map: Double? = null
-                    var baro: Double? = null
-                    for (p in livePids) {
+                    val begin = System.currentTimeMillis()
+                    val values = mutableMapOf<String, Double?>()
+                    for (p in pids) {
+                        // Milczący PID nie może spowalniać pozostałych.
+                        if ((misses[p] ?: 0) >= 3 && round % 12 != 0) continue
                         val value = withContext(Dispatchers.IO) {
                             try { v.live(p) }
                             catch (e: NoResponse) { null }
                             catch (e: NegativeResponse) { null }
                             catch (e: BusError) { null }
                         }
+                        misses[p] = if (value == null) (misses[p] ?: 0) + 1 else 0
+                        values[p.name] = value
                         liveAdapter.update(p, value)
-                        if (p == ObdPid.MAP) map = value
-                        if (p == ObdPid.BARO) baro = value
                     }
-                    val m = map; val b = baro
-                    liveAdapter.update(null, if (m != null && b != null) (m - b) / 100 else null)
-                    delay(50)
+                    val m = values[ObdPid.MAP.name]; val b = values[ObdPid.BARO.name]
+                    if (boost) {
+                        values[BOOST] = if (m != null && b != null) (m - b) / 100 else null
+                        liveAdapter.update(null, values[BOOST])
+                    }
+                    recorder.add(values)
+                    round++
+                    val rate = 1000.0 / maxOf(1, System.currentTimeMillis() - begin)
+                    ui.tvLiveEmpty.text = "Wybrano ${items.size} · %.1f odświeżeń/s".format(rate) +
+                        if (recorder.active) " · nagrywanie %d:%02d".format(recorder.seconds / 60, recorder.seconds % 60) else ""
+                    delay(20)
                 }
             } catch (e: IOException) {
                 lost(v, e)
@@ -226,7 +340,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** Wykonuje operację na wyłączność; odczyt live wraca po jej zakończeniu. */
-    private fun operation(title: String, block: suspend CoroutineScope.(Vehicle) -> Unit) {
+    internal fun operation(title: String, block: suspend CoroutineScope.(Vehicle) -> Unit) {
         val v = car ?: return toast("Najpierw połącz się z adapterem")
         if (opJob?.isActive == true) return toast("Poczekaj na koniec bieżącej operacji")
         opJob = lifecycleScope.launch {
@@ -251,7 +365,7 @@ class MainActivity : AppCompatActivity() {
 
     private suspend fun <T> io(block: () -> T): T = withContext(Dispatchers.IO) { block() }
 
-    private fun progress(text: String) { ui.tvProgress.text = text }
+    internal fun progress(text: String) { ui.tvProgress.text = text }
 
     private fun lost(v: Vehicle, e: IOException) {
         if (car !== v) return
@@ -316,7 +430,7 @@ class MainActivity : AppCompatActivity() {
         if (v.session.autoSwitch) "HS-CAN i MS-CAN (automatycznie)." else "Magistrala ${v.session.bus}-CAN."
 
     private fun moduleActions(m: EcuModule) {
-        val names = arrayOf("Odczytaj kody błędów", "Skasuj kody błędów", "Odczytaj DID", "Przeszukaj zakres DID")
+        val names = arrayOf("Odczytaj kody błędów", "Skasuj kody błędów", "Odczytaj DID", "Zrzut zakresu DID")
         AlertDialog.Builder(this).setTitle("${m.name} – ${m.title}").setItems(names) { _, i ->
             when (i) {
                 0 -> operation("Kody ${m.name}") { v ->
@@ -352,6 +466,7 @@ class MainActivity : AppCompatActivity() {
             return toast("Podaj zakres, np. F180-F19F")
         operation("Przeszukiwanie DID") { v ->
             val out = StringBuilder()
+            val values = linkedMapOf<Int, IntArray>()
             try {
                 for (did in from..to) {
                     ensureActive()
@@ -360,11 +475,12 @@ class MainActivity : AppCompatActivity() {
                         try { v.readDid(m, did) }
                         catch (e: NegativeResponse) { null } catch (e: NoResponse) { null }
                     } ?: continue
+                    values[did] = raw
                     out.append("%04X: %s\n".format(did, Vehicle.asText(raw)))
                 }
             } finally {
-                if (car === v && !isFinishing)
-                    info("DID ${m.name}", out.toString().ifEmpty { "Nic nie odczytano." }, share = true)
+                if (values.isEmpty()) info("DID ${m.name}", "Nic nie odczytano.")
+                else info("DID ${m.name}", "Zapisano zrzut: ${service.saveSnapshot(m, values)}\n\n$out", share = true)
             }
         }
     }
@@ -470,7 +586,7 @@ class MainActivity : AppCompatActivity() {
             if (isDestroyed) return@runOnUiThread
             console.addFirst(line)
             while (console.size > 300) console.removeLast()
-            if (tab == 3) ui.tvConsole.text = console.joinToString("\n")
+            if (tab == 4) ui.tvConsole.text = console.joinToString("\n")
         }
     }
 
@@ -552,7 +668,7 @@ class MainActivity : AppCompatActivity() {
         val mail = getString(R.string.author_contact)
         AlertDialog.Builder(this).setTitle(R.string.app_name)
             .setMessage("Wersja ${BuildConfig.VERSION_NAME}\nAutor: ${getString(R.string.author_name)}\nKontakt: $mail\n\n" +
-                "Protokół i dane PID na podstawie OpenVolvoDiag (licencja MIT).\n\n" +
+                "Protokół i dane PID na podstawie OpenVolvoDiag, analiza przejazdu i zrzuty wzorowane na VolvoDiagToolkit (licencje MIT).\n\n" +
                 "Aplikacja nieoficjalna, niezwiązana z Volvo Cars.")
             .setPositiveButton("OK", null)
             .setNeutralButton("Napisz") { _, _ ->
@@ -564,18 +680,18 @@ class MainActivity : AppCompatActivity() {
     private fun share(text: String) = startActivity(Intent.createChooser(
         Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text), "Udostępnij"))
 
-    private fun info(title: String, text: String, share: Boolean = false) {
+    internal fun info(title: String, text: String, share: Boolean = false) {
         if (isFinishing || isDestroyed) return
         AlertDialog.Builder(this).setTitle(title).setMessage(text).setPositiveButton("OK", null)
             .apply { if (share) setNeutralButton("Udostępnij") { _, _ -> share(text) } }.show()
     }
 
-    private fun confirm(title: String, text: String, yes: () -> Unit) {
+    internal fun confirm(title: String, text: String, yes: () -> Unit) {
         AlertDialog.Builder(this).setTitle(title).setMessage(text)
             .setPositiveButton("Tak") { _, _ -> yes() }.setNegativeButton("Anuluj", null).show()
     }
 
-    private fun prompt(title: String, hint: String, ok: (String) -> Unit) {
+    internal fun prompt(title: String, hint: String, ok: (String) -> Unit) {
         val et = EditText(this).apply {
             this.hint = hint
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
@@ -585,19 +701,19 @@ class MainActivity : AppCompatActivity() {
             .setNegativeButton("Anuluj", null).show()
     }
 
-    private fun tabs() = listOf(ui.tabLive, ui.tabModules, ui.tabDtc, ui.tabConsole)
+    private fun tabs() = listOf(ui.tabLive, ui.tabModules, ui.tabDtc, ui.tabService, ui.tabConsole)
 
     private fun showTab(i: Int) {
         tab = i
-        listOf(ui.pageLive, ui.pageModules, ui.pageDtc, ui.pageConsole)
+        listOf(ui.pageLive, ui.pageModules, ui.pageDtc, ui.pageService, ui.pageConsole)
             .forEachIndexed { n, p -> p.visibility = if (n == i) View.VISIBLE else View.GONE }
         tabs().forEachIndexed { n, b ->
             b.setBackgroundResource(if (n == i) R.drawable.bg_button_primary else R.drawable.bg_button_ghost)
             b.setTextColor(getColor(if (n == i) R.color.on_accent else R.color.text_dim))
         }
-        if (i == 3) ui.tvConsole.text = console.joinToString("\n")
+        if (i == 4) ui.tvConsole.text = console.joinToString("\n")
         poll()
     }
 
-    private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
+    internal fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
 }

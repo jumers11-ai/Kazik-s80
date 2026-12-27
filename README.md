@@ -18,10 +18,14 @@ wersji trzeba odinstalować poprzednią.
 
 ## Funkcje
 
-- **Live:** ponad 40 PID-ów SAE J1979 i wyliczane doładowanie. Widać tylko te, które obsługuje auto.
+- **Live:** ponad 40 PID-ów SAE J1979 i wyliczane doładowanie. Wybierasz, które widać (także zestawy: turbo,
+  DPF i EGR, paliwo, temperatury), i nagrywasz je do CSV. Nagranie można przeanalizować w aplikacji.
 - **Moduły:** skan znanych modułów i pełny skan adresów, identyfikacja, kody każdego modułu,
   odczyt i przeszukiwanie DID.
 - **Kody:** zapisane i oczekujące kody OBD, kody modułów (UDS), stop-klatka, kasowanie.
+- **Serwis:** kodowanie DID z kopią zapasową i odczytem kontrolnym, zrzuty konfiguracji i ich
+  porównanie, restart modułu, test akumulatora, instrukcje resetu serwisu i wymiany tylnych klocków.
+- **Adaptacje i procedury serwisowe:** uruchamianie UDS 0x31. Kody trzeba wpisać samemu.
 - **Konsola:** własne żądania UDS/OBD i komendy AT. Wszystko poza odczytem wymaga potwierdzenia.
 - **Menu:** VIN, testy gotowości, napięcie, MS-CAN, udostępnianie raportu.
 - **Symulacja (bez auta i adaptera):** na liście adapterów są trzy warianty: OBDLink MX+,
@@ -29,9 +33,10 @@ wersji trzeba odinstalować poprzednią.
 
 ## Czego nie ma
 
-- **Reset serwisu i wymuszone wypalanie DPF:** identyfikatory procedur Volvo nie są publiczne.
-  Bez nich aplikacja mogłaby tylko zgadywać.
-- **Programowanie modułów, kody PIN i immobilizer:** błąd może trwale uszkodzić moduł.
+- **Gotowych kodów Volvo** dla kodowania, adaptacji i wypalania DPF. Nie są publiczne. Szablony
+  są w aplikacji, ale działają dopiero po wpisaniu kodu z pewnego źródła.
+- **Programowania pamięci, kodów PIN i immobilizera.** Moduły chronione kodem Volvo odrzucą zapis.
+- **Zapisu do poduszek, hamulców i kierownicy** oraz zmiany VIN: zablokowane celowo.
 
 ## Zanim użyjesz w aucie
 
@@ -55,5 +60,6 @@ Aplikacja najpierw tylko nasłuchuje. Jeśli nie usłyszy poprawnego ruchu, nicz
 
 ## Licencje
 
-Dane i część rozwiązań pochodzą z OpenVolvoDiag (MIT), zobacz `THIRD_PARTY_LICENSES.md`.
+Dane i część rozwiązań pochodzą z OpenVolvoDiag (MIT), a analiza przejazdu i zrzuty są wzorowane
+na VolvoDiagToolkit (MIT). Zobacz `THIRD_PARTY_LICENSES.md`.
 Projekt nieoficjalny, niezwiązany z Volvo Cars. Nazwa i logo Volvo należą do ich właściciela.

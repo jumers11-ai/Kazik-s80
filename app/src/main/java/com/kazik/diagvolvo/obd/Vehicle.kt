@@ -1,6 +1,7 @@
 package com.kazik.diagvolvo.obd
 
 import com.kazik.diagvolvo.elm.Bus
+import com.kazik.diagvolvo.elm.BusError
 import com.kazik.diagvolvo.elm.DiagSession
 import com.kazik.diagvolvo.elm.NegativeResponse
 import com.kazik.diagvolvo.elm.NoResponse
@@ -10,6 +11,9 @@ import com.kazik.diagvolvo.elm.hex
 data class EcuModule(
     val name: String, val title: String, val tx: Int, val bus: Bus, val verified: Boolean = false
 )
+
+/** Aplikacja sama odmówiła wykonania żądania. */
+class Refused(msg: String) : Exception(msg)
 
 data class Readiness(val mil: Boolean, val count: Int, val monitors: List<Pair<String, Boolean>>)
 
@@ -109,10 +113,74 @@ class Vehicle(val session: DiagSession) {
 
     /** Żądanie z konsoli; magistralę wybiera według znanego adresu modułu. */
     fun raw(tx: Int, req: IntArray): IntArray {
+        allow(tx, req)
         if (session.autoSwitch)
             use((found + MODULES).firstOrNull { it.tx == tx }?.bus ?: Bus.HS)
         return session.request(tx, req)
     }
+
+    // -------------------------------------------------- kodowanie i procedury
+
+    /**
+     * Sprawdza przez ECM, czy auto stoi i czy silnik jest w wymaganym stanie.
+     * Zwraca false, gdy nie da się tego odczytać - wtedy musi to potwierdzić człowiek.
+     */
+    fun requireState(engine: Engine): Boolean {
+        fun read(p: ObdPid) = try { live(p) }
+            catch (e: NoResponse) { null } catch (e: NegativeResponse) { null } catch (e: BusError) { null }
+        val speed = read(ObdPid.SPEED)
+        val rpm = read(ObdPid.RPM)
+        if (speed != null && speed > 0) throw Refused("auto jedzie - zatrzymaj je")
+        if (rpm != null && engine == Engine.OFF && rpm > 0) throw Refused("silnik pracuje - zgaś go i włącz sam zapłon")
+        if (rpm != null && engine == Engine.RUNNING && rpm < 400) throw Refused("silnik nie pracuje - uruchom go")
+        return speed != null && rpm != null
+    }
+
+    /** Zapisuje DID tej samej długości i potwierdza zmianę ponownym odczytem. */
+    fun writeDid(m: EcuModule, did: Int, data: IntArray) {
+        val req = intArrayOf(0x2E, did shr 8, did and 0xFF) + data
+        allow(m.tx, req)
+        if (readDid(m, did).size != data.size) throw Refused("długość danych nie zgadza się z modułem")
+        uds(m, intArrayOf(0x10, 0x03))
+        try {
+            uds(m, req)
+        } catch (e: NoResponse) {
+            // Potwierdzenie mogło się zgubić; rozstrzyga odczyt poniżej.
+        } finally {
+            endSession(m)
+        }
+        val now = readDid(m, did)
+        if (!now.contentEquals(data)) throw Refused("zapis niepotwierdzony - w module jest ${now.hex()}")
+    }
+
+    fun startRoutine(m: EcuModule, p: Procedure): IntArray {
+        allow(m.tx, p.request(1))
+        uds(m, intArrayOf(0x10, 0x03))
+        return uds(m, p.request(1))
+    }
+
+    /** Podtrzymuje sesję i pyta o wynik; null, gdy moduł nie podaje wyniku. */
+    fun routineResult(m: EcuModule, p: Procedure): IntArray? {
+        try { uds(m, intArrayOf(0x3E, 0x00)) } catch (e: NoResponse) {} catch (e: NegativeResponse) {}
+        return try { uds(m, p.request(3)).drop(4).toIntArray() }
+            catch (e: NegativeResponse) { null } catch (e: NoResponse) { null }
+    }
+
+    fun stopRoutine(m: EcuModule, p: Procedure) {
+        try { uds(m, p.request(2)) } finally { endSession(m) }
+    }
+
+    fun endSession(m: EcuModule) {
+        try { uds(m, intArrayOf(0x10, 0x01)) } catch (e: NoResponse) {} catch (e: NegativeResponse) {}
+    }
+
+    fun reset(m: EcuModule) {
+        val req = intArrayOf(0x11, 0x01)
+        allow(m.tx, req)
+        try { uds(m, req) } catch (e: NoResponse) { /* część modułów restartuje się bez odpowiedzi */ }
+    }
+
+    private fun allow(tx: Int, req: IntArray) { refusal(tx, req)?.let { throw Refused(it) } }
 
     /** Ustawia magistralę: sam, jeśli adapter to potrafi, inaczej prosi o ręczną zmianę. */
     private fun use(bus: Bus) {
@@ -184,6 +252,28 @@ class Vehicle(val session: DiagSession) {
             0 to "Katalizator", 1 to "Podgrzewany katalizator", 2 to "EVAP",
             3 to "Powietrze wtórne", 5 to "Sonda lambda", 6 to "Grzałka sondy", 7 to "EGR/VVT"
         )
+
+        /** Poduszki, hamulce i kierownica: błąd w tych modułach zagraża życiu. */
+        val PROTECTED = setOf(0x737, 0x760, 0x730)
+
+        /** Powód, dla którego aplikacja nie wyśle żądania, albo null. */
+        fun refusal(tx: Int, req: IntArray): String? {
+            val sid = req[0]
+            val id = if (req.size >= 3) (req[1] shl 8) or req[2] else -1
+            val routine = if (sid == 0x31 && req.size >= 4) (req[2] shl 8) or req[3] else -1
+            return when {
+                tx != 0x7DF && tx !in 0x700..0x7E7 -> "adres spoza zakresu diagnostycznego 700-7E7"
+                isReadOnly(req) -> null
+                tx == 0x7DF && sid != 0x04 -> "zapis do wszystkich modułów naraz jest zablokowany"
+                sid in setOf(0x27, 0x34, 0x35, 0x36, 0x37, 0x3D) ->
+                    "dostęp zabezpieczony i programowanie pamięci są wyłączone"
+                routine in 0xFF00..0xFFFF -> "procedury kasowania pamięci są zablokowane"
+                sid == 0x2E && id in 0xF180..0xF19F -> "VIN i numery identyfikacyjne są tylko do odczytu"
+                tx in PROTECTED && sid !in setOf(0x10, 0x14) ->
+                    "moduły poduszek, hamulców i kierownicy są tylko do odczytu"
+                else -> null
+            }
+        }
 
         /** Usługi, które tylko czytają dane. Wszystko inne w konsoli wymaga potwierdzenia. */
         fun isReadOnly(req: IntArray): Boolean =

@@ -21,7 +21,12 @@ jobs:
           java-version: "17"
       - uses: gradle/actions/setup-gradle@v4
       - name: Testy i budowa APK
-        run: ./gradlew --no-daemon testDebugUnitTest assembleDebug
+        run: |
+          set -o pipefail
+          ./gradlew --no-daemon testDebugUnitTest assembleDebug 2>&1 | tee build.log || {
+            grep -E '^e: |FAILED|error:' build.log | head -10 | sed 's/^/::error::/'
+            exit 1
+          }
       - name: Nazwij plik
         run: cp app/build/outputs/apk/debug/app-debug.apk Kazik-Diag-Volvo.apk
       - uses: actions/upload-artifact@v4

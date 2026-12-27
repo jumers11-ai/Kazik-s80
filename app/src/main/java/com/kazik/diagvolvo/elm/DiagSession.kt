@@ -35,10 +35,10 @@ class DiagSession(private val link: ElmLink, private val log: (String) -> Unit =
         private set
     var bus = Bus.HS
         private set
-    /** Adapter z MS-CAN (np. OBDLink MX+, Vgate vLinker) sam przełącza się na piny 3/11. */
     /** Odpowiedź na STI, czyli układ zgodny ze STN. Pusta w zwykłym ELM327. */
     var chip = ""
         private set
+    /** Adapter z MS-CAN (np. OBDLink MX+, Vgate vLinker) sam przełącza się na piny 3/11. */
     var autoSwitch = false
         private set
     private var stn = false
@@ -110,9 +110,9 @@ class DiagSession(private val link: ElmLink, private val log: (String) -> Unit =
 
     @Synchronized
     fun request(tx: Int, payload: IntArray): IntArray {
-        require(payload.size in 1..7) { "ELM327 przyjmuje żądania 1-7 bajtów" }
+        require(payload.size in 1..MAX_REQUEST) { "Żądanie musi mieć 1-$MAX_REQUEST bajtów" }
         select(tx)
-        val lines = at(payload.joinToString("") { "%02X".format(it) })
+        val lines = if (payload.size <= 7) at(line(payload.toList())) else sendLong(tx, payload)
         val sid = payload[0]
         var pending = false
         for (m in ElmFrames.messages(lines, tx + 8)) {
@@ -127,15 +127,57 @@ class DiagSession(private val link: ElmLink, private val log: (String) -> Unit =
         throw NoResponse(if (pending) "moduł jeszcze przetwarza żądanie" else "brak odpowiedzi modułu")
     }
 
+    /** ELM327 nie dzieli długich żądań, więc ramki ISO-TP składamy sami w trybie ATCAF0. */
+    private fun sendLong(tx: Int, payload: IntArray): List<String> {
+        val n = payload.size
+        must("ATCAF0")
+        try {
+            at("ATST32") // między ramkami musi upłynąć mniej niż 1 s
+            var answer = at(line(listOf(0x10 or (n shr 8), n and 0xFF) + payload.take(6)))
+            var (block, gap) = flowControl(answer, tx + 8)
+            val frames = payload.drop(6).chunked(7)
+            var inBlock = 0
+            frames.forEachIndexed { i, data ->
+                Thread.sleep(gap)
+                if (i == frames.lastIndex) at("ATSTFF")
+                answer = at(line(listOf(0x20 or ((i + 1) and 0xF)) + data + List(7 - data.size) { 0 }))
+                if (++inBlock == block && i != frames.lastIndex) {
+                    flowControl(answer, tx + 8).let { block = it.first; gap = it.second }
+                    inBlock = 0
+                }
+            }
+            return answer
+        } finally {
+            at("ATST64")
+            must("ATCAF1")
+        }
+    }
+
+    /** Rozmiar bloku i odstęp w ms z ramki Flow Control. */
+    private fun flowControl(lines: List<String>, rx: Int): Pair<Int, Long> {
+        val id = "%03X".format(rx)
+        val f = lines.map { it.uppercase().replace(" ", "") }
+            .firstOrNull { it.startsWith(id + "3") && it.length >= 9 }
+            ?: throw NoResponse("moduł nie przyjął długiego żądania")
+        if (f[4] != '0') throw NoResponse("moduł wstrzymał długie żądanie")
+        val st = f.substring(7, 9).toIntOrNull(16) ?: 0
+        return (f.substring(5, 7).toIntOrNull(16) ?: 0) to (if (st <= 0x7F) st.toLong() else 1L)
+    }
+
+    private fun line(b: List<Int>) = b.joinToString("") { "%02X".format(it) }
+
     /** Komenda AT z konsoli. Zmienia stan adaptera, więc cel jest ustawiany od nowa. */
     fun rawAt(cmd: String): List<String> = at(cmd).also { target = -1 }
 
     fun close() = link.close()
 
+    companion object { const val MAX_REQUEST = 200 }
+
     private fun echoMatches(req: IntArray, resp: IntArray): Boolean {
         val n = when (req[0]) {
-            0x01, 0x02, 0x09, 0x19 -> 1
-            0x22 -> 2
+            0x01, 0x02, 0x09, 0x10, 0x11, 0x19 -> 1
+            0x22, 0x2E -> 2
+            0x31 -> 3
             else -> 0
         }
         if (resp.size < 1 + n || req.size < 1 + n) return n == 0

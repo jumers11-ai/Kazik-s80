@@ -190,6 +190,123 @@ class ProtocolTest {
         assertThrows(BusError::class.java) { v.session.selectBus(Bus.MS) }
     }
 
+    private fun parked(kind: SimulatorLink.Kind = SimulatorLink.Kind.OBDLINK): Pair<Vehicle, SimulatorLink> {
+        val sim = SimulatorLink(kind, 0).apply { drive = SimulatorLink.Drive.IGNITION }
+        return Vehicle(DiagSession(sim).apply { open() }) to sim
+    }
+
+    @Test fun codingShortAndLong() {
+        val (v, _) = parked()
+        val cem = ecu(0x726)
+        v.writeDid(cem, 0xDA01, intArrayOf(1, 2, 3, 4))
+        assertArrayEquals(intArrayOf(1, 2, 3, 4), v.readDid(cem, 0xDA01))
+        val long = IntArray(12) { 0xF0 - it }
+        v.writeDid(cem, 0xDA02, long)
+        assertArrayEquals(long, v.readDid(cem, 0xDA02))
+        assertEquals(17, v.vin().length) // zwykłe ramkowanie wróciło
+    }
+
+    @Test fun longRequestFrames() {
+        val sent = mutableListOf<String>()
+        val link = object : ElmLink {
+            override val name = "test"
+            override fun monitor(durationMs: Long) = emptyList<String>()
+            override fun close() {}
+            override fun command(cmd: String, timeoutMs: Long): List<String> {
+                sent += cmd
+                return listOf(when {
+                    cmd.startsWith("10") -> "72E 30 01 00" // blok po jednej ramce
+                    cmd.startsWith("21") -> "72E 30 00 00"
+                    cmd.startsWith("22") -> "72E 03 6E DA 02"
+                    cmd.startsWith("ST") -> "?"
+                    else -> "OK"
+                })
+            }
+        }
+        val s = DiagSession(link).apply { open() }
+        s.request(0x726, intArrayOf(0x2E, 0xDA, 0x02) + IntArray(12) { it })
+        assertEquals(listOf("100F2EDA02000102", "2103040506070809", "220A0B0000000000"),
+            sent.filter { it.length == 16 })
+        assertEquals("ATCAF1", sent.last { it.startsWith("ATCAF") })
+    }
+
+    @Test fun codingRefusals() {
+        val (v, _) = parked()
+        val cem = ecu(0x726)
+        assertThrows(Refused::class.java) { v.writeDid(cem, 0xDA01, intArrayOf(1)) }
+        assertThrows(Refused::class.java) { v.writeDid(cem, 0xF190, IntArray(17)) }
+        assertThrows(NegativeResponse::class.java) { v.writeDid(cem, 0xDA03, intArrayOf(1)) }
+        for (tx in Vehicle.PROTECTED) {
+            assertNotNull(Vehicle.refusal(tx, intArrayOf(0x2E, 0xDA, 1, 0)))
+            assertNotNull(Vehicle.refusal(tx, intArrayOf(0x31, 1, 2, 3)))
+            assertNotNull(Vehicle.refusal(tx, intArrayOf(0x2F, 1, 2, 3)))
+            assertNull(Vehicle.refusal(tx, intArrayOf(0x22, 0xF1, 0x90)))
+            assertNull(Vehicle.refusal(tx, intArrayOf(0x14, 0xFF, 0xFF, 0xFF)))
+        }
+        assertNotNull(Vehicle.refusal(0x7E0, intArrayOf(0x27, 1)))
+        assertNotNull(Vehicle.refusal(0x7E0, intArrayOf(0x31, 1, 0xFF, 0)))
+        assertNotNull(Vehicle.refusal(0x7DF, intArrayOf(0x2E, 0, 0, 0)))
+        assertNotNull(Vehicle.refusal(0x123, intArrayOf(0x22, 0, 0)))
+    }
+
+    @Test fun engineStateIsEnforced() {
+        val (v, sim) = parked()
+        assertTrue(v.requireState(Engine.OFF))
+        assertThrows(Refused::class.java) { v.requireState(Engine.RUNNING) }
+        sim.drive = SimulatorLink.Drive.IDLE
+        assertTrue(v.requireState(Engine.RUNNING))
+        assertThrows(Refused::class.java) { v.requireState(Engine.OFF) }
+        sim.drive = SimulatorLink.Drive.DRIVING
+        assertThrows(Refused::class.java) { v.requireState(Engine.RUNNING) }
+        // Bez ECM stan jest nieznany, a nie "w porządku".
+        assertFalse(scripted().requireState(Engine.OFF))
+    }
+
+    @Test fun routineLifecycle() {
+        val (v, _) = parked()
+        val p = Procedure.TEMPLATES.first { it.id == "egr" }.copy(routine = 0x0203, data = listOf(1))
+        assertArrayEquals(intArrayOf(0x31, 1, 2, 3, 1), p.request(1))
+        assertArrayEquals(intArrayOf(0x31, 2, 2, 3), p.request(2))
+        v.startRoutine(ecu(0x7E0), p)
+        assertArrayEquals(intArrayOf(0), v.routineResult(ecu(0x7E0), p))
+        v.stopRoutine(ecu(0x7E0), p)
+        assertThrows(NegativeResponse::class.java) { v.startRoutine(ecu(0x7E0), p.copy(routine = 0x0999)) }
+    }
+
+    @Test fun storedFormatsRoundTrip() {
+        val p = Procedure("x", "Moja\tnazwa", true, 0x733, Bus.MS, Engine.OFF, 0x0203, listOf(1, 255))
+        assertEquals(p.copy(name = "Moja nazwa"), Procedure.decode(p.encode()))
+        Procedure.TEMPLATES.forEach { assertEquals(it, Procedure.decode(it.encode())) }
+        assertNull(Procedure.decode("śmieci"))
+        assertEquals(Procedure.TEMPLATES.size + 1, Procedure.merge(listOf(p, Procedure.TEMPLATES[0].copy(routine = 1))).size)
+        val b = Backup(5, "", "CEM", 0x726, Bus.HS, 0xDA01, listOf(1, 2))
+        assertEquals(b, Backup.decode(b.encode()))
+        assertNull(parseHex("0G")); assertNull(parseHex("123"))
+    }
+
+    @Test fun snapshotDiff() {
+        val a = Snapshot.encode(mapOf(0xDA01 to intArrayOf(1, 2), 0xDA02 to intArrayOf(9)))
+        val b = Snapshot.encode(mapOf(0xDA01 to intArrayOf(1, 3), 0xDA02 to intArrayOf(9)))
+        assertEquals("DA01\nbajt 1: 02 → 03", Snapshot.diff(a, b))
+        assertTrue(Snapshot.diff(a, a).startsWith("Brak różnic"))
+    }
+
+    @Test fun csvAndAnalysis() {
+        val cols = listOf(ObdPid.COOLANT, ObdPid.EGT).map { LogColumn(it.name, it.label, it.unit) }
+        val csv = Csv.header(cols) + (0..60).joinToString("") { i ->
+            Csv.row(java.util.Date(0), i * 1000L, listOf(60.0 + i, if (i in 10..40) 600.0 else if (i == 50) null else 200.0))
+        }
+        assertTrue(csv.lines()[1].contains(";0,00;60,00;200,00"))
+        assertTrue(csv.lines()[51].endsWith(";110,00;"))
+        val (t, c) = Csv.parse(csv)
+        assertEquals(61, t.size)
+        assertEquals(listOf(Triple(10.0, 30.0, 600.0)), TripAnalysis.hotWindows(t, c.values.last()))
+        val r = TripAnalysis.report(csv)
+        assertTrue(r, r.contains("Do 70 °C: 10,0 s") && r.contains("Prawdopodobne od 10,0 s"))
+        val keys = ObdPid.values().map { it.name } + BOOST
+        assertTrue(PRESETS.values.flatten().all { it in keys })
+    }
+
     @Test fun onlyReadsSkipConfirmation() {
         assertTrue(Vehicle.isReadOnly(intArrayOf(0x22, 0xF1, 0x90)))
         for (sid in listOf(0x04, 0x10, 0x11, 0x14, 0x27, 0x2E, 0x2F, 0x31))

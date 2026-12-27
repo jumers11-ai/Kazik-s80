@@ -92,6 +92,10 @@
         android:paddingBottom="4dp">
         <Button
             android:id="@+id/tabLive"
+            android:maxLines="1"
+            android:paddingStart="2dp"
+            android:paddingEnd="2dp"
+            android:textSize="13sp"
             style="@style/GhostButton"
             android:layout_width="0dp"
             android:layout_height="44dp"
@@ -100,6 +104,10 @@
             android:text="Live"/>
         <Button
             android:id="@+id/tabModules"
+            android:maxLines="1"
+            android:paddingStart="2dp"
+            android:paddingEnd="2dp"
+            android:textSize="13sp"
             style="@style/GhostButton"
             android:layout_width="0dp"
             android:layout_height="44dp"
@@ -108,6 +116,10 @@
             android:text="Moduły"/>
         <Button
             android:id="@+id/tabDtc"
+            android:maxLines="1"
+            android:paddingStart="2dp"
+            android:paddingEnd="2dp"
+            android:textSize="13sp"
             style="@style/GhostButton"
             android:layout_width="0dp"
             android:layout_height="44dp"
@@ -115,7 +127,23 @@
             android:layout_margin="3dp"
             android:text="Kody"/>
         <Button
+            android:id="@+id/tabService"
+            android:maxLines="1"
+            android:paddingStart="2dp"
+            android:paddingEnd="2dp"
+            android:textSize="13sp"
+            style="@style/GhostButton"
+            android:layout_width="0dp"
+            android:layout_height="44dp"
+            android:layout_weight="1"
+            android:layout_margin="3dp"
+            android:text="Serwis"/>
+        <Button
             android:id="@+id/tabConsole"
+            android:maxLines="1"
+            android:paddingStart="2dp"
+            android:paddingEnd="2dp"
+            android:textSize="13sp"
             style="@style/GhostButton"
             android:layout_width="0dp"
             android:layout_height="44dp"
@@ -152,6 +180,38 @@
             android:layout_width="match_parent"
             android:layout_height="match_parent"
             android:orientation="vertical">
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:paddingHorizontal="9dp">
+                <Button
+                    android:id="@+id/btnPick"
+                    style="@style/GhostButton"
+                    android:layout_width="0dp"
+                    android:layout_height="44dp"
+                    android:layout_weight="1"
+                    android:layout_margin="3dp"
+                    android:text="Wybierz"/>
+                <Button
+                    android:id="@+id/btnRecord"
+                    style="@style/PrimaryButton"
+                    android:layout_width="0dp"
+                    android:layout_height="44dp"
+                    android:layout_weight="1"
+                    android:layout_margin="3dp"
+                    android:maxLines="1"
+                    android:paddingStart="4dp"
+                    android:paddingEnd="4dp"
+                    android:text="● Nagraj CSV"/>
+                <Button
+                    android:id="@+id/btnLogs"
+                    style="@style/GhostButton"
+                    android:layout_width="0dp"
+                    android:layout_height="44dp"
+                    android:layout_weight="1"
+                    android:layout_margin="3dp"
+                    android:text="Nagrania"/>
+            </LinearLayout>
             <TextView
                 android:id="@+id/tvLiveEmpty"
                 android:layout_width="match_parent"
@@ -262,6 +322,28 @@
                 android:text=""/>
             <androidx.recyclerview.widget.RecyclerView
                 android:id="@+id/rvDtc"
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_weight="1"
+                android:paddingHorizontal="6dp"
+                android:paddingBottom="12dp"
+                android:clipToPadding="false"/>
+        </LinearLayout>
+        <LinearLayout
+            android:id="@+id/pageService"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:orientation="vertical">
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:paddingHorizontal="14dp"
+                android:paddingVertical="8dp"
+                android:textColor="@color/text_dim"
+                android:textSize="13sp"
+                android:text="Zapis tylko na postoju. Poduszki, hamulce i kierownica są zablokowane."/>
+            <androidx.recyclerview.widget.RecyclerView
+                android:id="@+id/rvService"
                 android:layout_width="match_parent"
                 android:layout_height="0dp"
                 android:layout_weight="1"
