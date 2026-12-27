@@ -147,7 +147,7 @@ class ModulePage(private val ui: MainActivity) {
             if (n == 0) CardItem("Brak danych z tego modułu", "Wykryj je poniżej. Aplikacja sprawdzi, które parametry moduł podaje.", "PUSTO", Tone.WARN)
             else CardItem("Pokaż dane na żywo", "Parametrów: $n. Wybór i nagrywanie CSV też dotyczą tylko ${m.name}.", "NA ŻYWO") { ui.openLive(m) },
             CardItem("Wykryj dane modułu", "Sprawdza znane parametry Volvo dla ${m.name}.", "ODCZYT") { ui.extra.detect(m) },
-            CardItem("Szukaj zmieniających się danych", "Przegląda zakres identyfikatorów i pokazuje te, które się ruszają.", "ODCZYT") { ui.extra.hunt(m) },
+            CardItem("Szukaj nowych danych", "Przegląda zakres identyfikatorów i pokazuje te, które się ruszają.", "ODCZYT") { ui.extra.hunt(m) },
             CardItem("Dodaj własny parametr", "Podaj DID i wzór, a pojawi się w Live.") { ui.extra.edit(m, null) }
         )
     }

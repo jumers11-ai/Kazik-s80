@@ -41,7 +41,7 @@ class ServicePage(private val ui: MainActivity) {
         out += CardItem("Kodowanie", "Odczyt i zmiana wartości DID w module. Przed zapisem powstaje kopia, po zapisie jest odczyt kontrolny.",
             "ZAPIS", Tone.BAD) { pickModule("Kodowanie: wybierz moduł") { m -> askDid(m) } }
         out += CardItem("Kopie zapasowe kodowania", "Przywróć wartość sprzed zmiany.") { showBackups() }
-        out += CardItem("Porównaj zrzuty konfiguracji", "Pokazuje, które bajty zmieniły się między zrzutami. Zrzut zrobisz w Moduły → moduł → Zrzut zakresu DID.") { compare() }
+        out += CardItem("Porównaj zrzuty konfiguracji", "Pokazuje, które bajty zmieniły się między zrzutami. Zrzut zrobisz w Moduły → moduł → Kodowanie → Zrzut zakresu DID.") { compare() }
         out += CardItem("Restart modułu", "Ponowne uruchomienie sterownika bez odłączania akumulatora.", "ZAPIS", Tone.BAD) {
             pickModule("Restart: wybierz moduł") { m -> restart(m) }
         }
