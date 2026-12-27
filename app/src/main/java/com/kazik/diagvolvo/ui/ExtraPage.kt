@@ -34,12 +34,17 @@ class ExtraPage(private val ui: MainActivity) {
         AlertDialog.Builder(ui).setTitle("Więcej danych rzeczywistych")
             .setItems(arrayOf("Wykryj dane Volvo", "Szukaj zmieniających się danych",
                 "Dodaj własny parametr", "Usuń dodatkowe parametry")) { _, i ->
-                when (i) { 0 -> detect(); 1 -> hunt(); 2 -> edit(0x7E0, null); 3 -> remove() }
+                when (i) { 0 -> detect(); 1 -> hunt(engine); 2 -> edit(engine, null); 3 -> remove() }
             }.show()
     }
 
-    private fun detect() = ui.confirm("Wykryj dane Volvo", "Uruchom silnik i zostaw go na biegu jałowym, na postoju.\n\n" +
-        "Aplikacja tylko czyta. Dane silnika włączy dopiero, gdy zgodzą się z odczytem OBD. Potrwa to około minuty.") {
+    private val engine get() = Vehicle.MODULES.first { it.tx == Vehicle.ECM }
+
+    /** [only] ogranicza wykrywanie do jednego modułu; dane pozostałych zostają bez zmian. */
+    fun detect(only: EcuModule? = null) {
+        if (ui.recording()) return ui.toast("Najpierw zatrzymaj nagrywanie")
+        ui.confirm(if (only == null) "Wykryj dane Volvo" else "Wykryj dane ${only.name}", "Uruchom silnik i zostaw go na biegu jałowym, na postoju.\n\n" +
+        "Aplikacja tylko czyta. Dane silnika włączy dopiero, gdy zgodzą się z odczytem OBD. Potrwa to do minuty.") {
         ui.operation("Wykrywanie danych") { v ->
             val found = mutableListOf<ExtraParam>()
             val report = StringBuilder()
@@ -60,37 +65,49 @@ class ExtraPage(private val ui: MainActivity) {
                     report.append("Dodano: ${ok.size}" + (if (c.verdict == Edc16.Verdict.UNSURE) " (niepewne, OBD milczy)" else "") + "\n\n")
                 }
             }
-            val p3 = io { v.checkP3() }
+            val withEngine = only == null || only.tx == Vehicle.ECM
+            val p3 = if (withEngine) io { v.checkP3() } else null
             if (p3 != null) engine("dane P3 (UDS)", p3) { sure -> P3.ECM.map { it.copy(sure = sure) } }
-            if (found.isEmpty()) {
+            if (withEngine && found.isEmpty()) {
                 val d2 = io { v.checkEdc16() }
                 if (d2 != null) engine("dane EDC16C31 (D2)", d2) { sure -> Edc16.params(d2.address, sure) }
                 else if (p3 == null) report.append("SILNIK\nBrak odpowiedzi w obu protokołach Volvo. Użyj „Szukaj zmieniających się danych”.\n\n")
             }
-            val other = answering(P3.OTHER.filter { it.bus == Bus.HS || v.session.autoSwitch })
+            val known = P3.OTHER.filter { only == null || (it.tx == only.tx && it.bus == only.bus) }
+            val other = answering(known.filter { it.bus == Bus.HS || v.session.autoSwitch })
             found += other
-            report.append("INNE MODUŁY\nDodano: ${other.size} z ${P3.OTHER.size}. Mają znak (?), bo nie ma ich z czym porównać.")
-            store(params().filter { p -> p.source != Source.D2 && (P3.ECM + P3.OTHER).none { it.tx == p.tx && it.id == p.id } } + found)
+            if (known.isNotEmpty()) report.append("${only?.name ?: "INNE MODUŁY"}\nDodano: ${other.size} z ${known.size}. Mają znak (?), bo nie ma ich z czym porównać.")
+            else if (!withEngine) report.append("Nie znam jeszcze parametrów tego modułu. Użyj „Szukaj zmieniających się danych”.")
+            store(params().filter { p ->
+                val table = if (p.source == Source.D2) withEngine
+                    else (P3.ECM + P3.OTHER).any { it.tx == p.tx && it.id == p.id } && (only == null || (p.tx == only.tx && p.bus == only.bus))
+                !table
+            } + found)
+            ui.renderModules()
             ui.info("Dodano parametrów: ${found.size}", report.toString() +
                 if (found.isEmpty()) "" else "\n\nWybierz potrzebne w Live → Wybierz. Im mniej, tym szybsze odświeżanie.", share = true)
         }
+        }
     }
 
-    private fun hunt() {
-        val ranges = listOf(0xD900..0xDBFF, 0xD000..0xD1FF, 0x1000..0x11FF, 0x0100..0x02FF, 0xF400..0xF4FF)
-        AlertDialog.Builder(ui).setTitle("Zakres DID w sterowniku silnika")
+    fun hunt(m: EcuModule) {
+        if (ui.recording()) return ui.toast("Najpierw zatrzymaj nagrywanie")
+        // Zakresy, w których leżą znane parametry danego modułu, plus ogólne.
+        val near = (P3.ECM + P3.OTHER).filter { it.tx == m.tx }.map { it.id shr 8 }.distinct().sorted().map { (it shl 8)..((it shl 8) or 0xFF) }
+        val ranges = if (m.tx == Vehicle.ECM) listOf(0xD900..0xDBFF, 0xD000..0xD1FF, 0x1000..0x11FF, 0x0100..0x02FF, 0xF400..0xF4FF)
+            else (near + listOf(0xD900..0xD9FF, 0xDD00..0xDDFF, 0x4000..0x41FF)).distinct()
+        AlertDialog.Builder(ui).setTitle("Zakres DID w module ${m.name}")
             .setItems(ranges.map { "%04X–%04X".format(it.first, it.last) }.toTypedArray() + "Inny zakres…") { _, i ->
-                if (i < ranges.size) hunt(ranges[i])
+                if (i < ranges.size) hunt(m, ranges[i])
                 else ui.prompt("Zakres DID", "np. D200-D3FF") { t ->
                     val p = t.split("-").mapNotNull { it.trim().toIntOrNull(16) }
-                    if (p.size != 2 || p[0] !in 0..p[1] || p[1] > 0xFFFF) ui.toast("Podaj zakres, np. D200-D3FF") else hunt(p[0]..p[1])
+                    if (p.size != 2 || p[0] !in 0..p[1] || p[1] > 0xFFFF) ui.toast("Podaj zakres, np. D200-D3FF") else hunt(m, p[0]..p[1])
                 }
             }.show()
     }
 
-    private fun hunt(range: IntRange) = ui.operation("Szukanie danych") { v ->
-        val ecm = Vehicle.MODULES.first { it.tx == Vehicle.ECM }
-        fun read(did: Int) = try { v.readDid(ecm, did) } catch (e: NoResponse) { null } catch (e: NegativeResponse) { null }
+    private fun hunt(m: EcuModule, range: IntRange) = ui.operation("Szukanie danych") { v ->
+        fun read(did: Int) = try { v.readDid(m, did) } catch (e: NoResponse) { null } catch (e: NegativeResponse) { null }
         val first = linkedMapOf<Int, IntArray>()
         for (d in range) {
             ensureActive()
@@ -99,7 +116,7 @@ class ExtraPage(private val ui: MainActivity) {
         }
         val changed = linkedMapOf<Int, IntArray>()
         repeat(3) { n ->
-            ui.progress("Sprawdzanie zmian ${n + 1}/3 - dodaj lekko gazu na postoju")
+            ui.progress("Sprawdzanie zmian ${n + 1}/3 - ${if (m.tx == Vehicle.ECM) "dodaj lekko gazu na postoju" else "porusz elementem tego modułu"}")
             for ((d, old) in first) {
                 ensureActive()
                 val now = io { read(d) } ?: continue
@@ -110,21 +127,22 @@ class ExtraPage(private val ui: MainActivity) {
             "Odpowiedziało DID: ${first.size}, żaden się nie zmienił. Spróbuj z pracującym silnikiem albo w innym zakresie.")
         val ids = changed.keys.toList()
         AlertDialog.Builder(ui).setTitle("Zmieniające się DID: ${ids.size}")
-            .setItems(ids.map { d -> "%04X:  %s → %s".format(d, first.getValue(d).hex(), changed.getValue(d).hex()) }.toTypedArray()) { _, i -> edit(Vehicle.ECM, ids[i]) }
+            .setItems(ids.map { d -> "%04X:  %s → %s".format(d, first.getValue(d).hex(), changed.getValue(d).hex()) }.toTypedArray()) { _, i -> edit(m, ids[i]) }
             .setPositiveButton("Zamknij", null)
             .setNeutralButton("Udostępnij") { _, _ -> ui.share(ids.joinToString("\n") { "%04X %s".format(it, changed.getValue(it).hex()) }) }
             .show()
     }
 
-    private fun edit(tx: Int, did: Int?) {
+    fun edit(own: EcuModule, did: Int?) {
+        if (ui.recording()) return ui.toast("Najpierw zatrzymaj nagrywanie")
         fun field(hint: String, value: String) = EditText(ui).apply {
             this.hint = hint; setText(value)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
         }
-        val modules = Vehicle.MODULES
+        val modules = (Vehicle.MODULES + own).distinct()
         val module = Spinner(ui).apply {
             adapter = ArrayAdapter(ui, android.R.layout.simple_spinner_dropdown_item, modules.map { "${it.name} – ${it.title}" })
-            setSelection(modules.indexOfFirst { it.tx == tx })
+            setSelection(modules.indexOf(own))
         }
         val name = field("Nazwa", did?.let { "DID %04X".format(it) }.orEmpty())
         val id = field("DID, np. D010", did?.let { "%04X".format(it) }.orEmpty())
@@ -151,6 +169,7 @@ class ExtraPage(private val ui: MainActivity) {
                 else {
                     val p = ExtraParam(name.text.toString().trim(), unit.text.toString().trim(), lo, hi, Source.DID, m.tx, m.bus, d, formula.text.toString().trim(), true)
                     store(params() + p)
+                    ui.renderModules()
                     ui.toast("Dodano do Live")
                 }
             }.show()

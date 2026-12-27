@@ -43,28 +43,38 @@ class ServicePage(private val ui: MainActivity) {
         out += CardItem("Kopie zapasowe kodowania", "Przywróć wartość sprzed zmiany.") { showBackups() }
         out += CardItem("Porównaj zrzuty konfiguracji", "Pokazuje, które bajty zmieniły się między zrzutami. Zrzut zrobisz w Moduły → moduł → Zrzut zakresu DID.") { compare() }
         out += CardItem("Restart modułu", "Ponowne uruchomienie sterownika bez odłączania akumulatora.", "ZAPIS", Tone.BAD) {
-            pickModule("Restart: wybierz moduł") { m ->
-                guarded("Restart ${m.name}", Engine.OFF, "Moduł na chwilę przestanie działać.") { v ->
-                    io { v.reset(m) }
-                    ui.info("Restart ${m.name}", "Wysłano. Odczekaj 10 sekund przed kolejną operacją.")
-                }
-            }
+            pickModule("Restart: wybierz moduł") { m -> restart(m) }
         }
         out += CardItem("Test akumulatora i ładowania", "Zapisuje napięcie przez 30 s, także podczas rozruchu.") { battery() }
         out += CardItem("Reset interwału serwisowego", "Przyciskami w aucie, bez komputera.", "INSTRUKCJA", Tone.OK) { ui.info("Reset interwału serwisowego", RESET) }
         out += CardItem("Wymiana tylnych klocków (EPB)", "Cofnięcie tłoczka bez trybu serwisowego.", "INSTRUKCJA", Tone.OK) { ui.info("Tylne klocki z hamulcem elektrycznym", EPB) }
-        for (p in Procedure.merge(saved())) {
-            val kind = if (p.adaptation) "Adaptacja" else "Funkcja serwisowa"
-            out += CardItem(p.name, "$kind · moduł %03X (${p.bus}) · silnik ${p.engine.label}".format(p.tx) +
-                (p.routine?.let { "\nProcedura %04X".format(it) } ?: "\nVolvo nie publikuje kodu tej procedury. Dotknij, aby go wpisać."),
-                if (p.routine == null) "BRAK KODU" else "ZAPIS", if (p.routine == null) Tone.WARN else Tone.BAD) {
-                if (p.routine == null) edit(p) else actions(p)
-            }
-        }
+        Procedure.merge(saved()).mapTo(out) { card(it) }
         out += CardItem("Dodaj własną procedurę", "Funkcja serwisowa lub adaptacja, której kod znasz.") {
             edit(Procedure("u" + System.currentTimeMillis(), "", false, 0x7E0, Bus.HS, Engine.OFF))
         }
         return out
+    }
+
+    private fun card(p: Procedure): CardItem {
+        val kind = if (p.adaptation) "Adaptacja" else "Funkcja serwisowa"
+        return CardItem(p.name, "$kind · moduł %03X (${p.bus}) · silnik ${p.engine.label}".format(p.tx) +
+            (p.routine?.let { "\nProcedura %04X".format(it) } ?: "\nVolvo nie publikuje kodu tej procedury. Dotknij, aby go wpisać."),
+            if (p.routine == null) "BRAK KODU" else "ZAPIS", if (p.routine == null) Tone.WARN else Tone.BAD) {
+            if (p.routine == null) edit(p) else actions(p)
+        }
+    }
+
+    fun procedures(m: EcuModule, adaptation: Boolean) =
+        Procedure.merge(saved()).filter { it.tx == m.tx && it.adaptation == adaptation }.map { card(it) }
+
+    fun addProcedure(m: EcuModule, adaptation: Boolean) =
+        CardItem(if (adaptation) "Dodaj adaptację" else "Dodaj sterowanie elementem", "Procedura, której kod znasz z pewnego źródła.") {
+            edit(Procedure("u" + System.currentTimeMillis(), "", adaptation, m.tx, m.bus, Engine.OFF), m)
+        }
+
+    fun restart(m: EcuModule) = guarded("Restart ${m.name}", Engine.OFF, "Moduł na chwilę przestanie działać.") { v ->
+        io { v.reset(m) }
+        ui.info("Restart ${m.name}", "Wysłano. Odczekaj 10 sekund przed kolejną operacją.")
     }
 
     private suspend fun <T> io(block: () -> T): T = withContext(Dispatchers.IO) { block() }
@@ -97,7 +107,7 @@ class ServicePage(private val ui: MainActivity) {
                 (if (v.session.autoSwitch) "" else " Przebieg i serwis wymagają MS-CAN."), share = h.isNotEmpty())
     }
 
-    private fun config() = ui.operation("Konfiguracja auta") { v ->
+    fun config() = ui.operation("Konfiguracja auta") { v ->
         val cem = Vehicle.MODULES.first { it.name == "CEM" }
         val d = io { v.readDid(cem, P3.CONFIG_DID) }
         val c = P3.decodeConfig(d)
@@ -107,7 +117,7 @@ class ServicePage(private val ui: MainActivity) {
 
     // -------------------------------------------------------------- kodowanie
 
-    private fun askDid(m: EcuModule) = ui.prompt("DID w module ${m.name}", "np. DA01") { t ->
+    fun askDid(m: EcuModule) = ui.prompt("DID w module ${m.name}", "np. DA01") { t ->
         val did = t.toIntOrNull(16)
         if (did == null || did !in 0..0xFFFF) ui.toast("Podaj liczbę szesnastkową 0000–FFFF")
         else ui.operation("Odczyt DID") { v -> editDid(m, did, io { v.readDid(m, did) }) }
@@ -151,8 +161,9 @@ class ServicePage(private val ui: MainActivity) {
         }
     }
 
-    private fun showBackups() {
-        val list = if (backupFile.exists()) backupFile.readLines().mapNotNull { Backup.decode(it) }.reversed() else emptyList()
+    fun showBackups(only: EcuModule? = null) {
+        val list = if (backupFile.exists()) backupFile.readLines().mapNotNull { Backup.decode(it) }.reversed()
+            .filter { only == null || (it.tx == only.tx && it.bus == only.bus) } else emptyList()
         if (list.isEmpty()) return ui.toast("Brak kopii. Powstają automatycznie przed każdym zapisem.")
         AlertDialog.Builder(ui).setTitle("Przywróć wartość")
             .setItems(list.map { "${date(it.time)}  ${it.module} %04X\n${it.data.toIntArray().hex()}".format(it.did) }.toTypedArray()) { _, i ->
@@ -180,8 +191,8 @@ class ServicePage(private val ui: MainActivity) {
         return name
     }
 
-    private fun compare() {
-        val files = snapshots.listFiles().orEmpty().sortedBy { it.name }
+    fun compare(only: EcuModule? = null) {
+        val files = snapshots.listFiles().orEmpty().filter { only == null || it.name.endsWith("_${only.name}_${only.bus}.txt") }.sortedBy { it.name }
         if (files.size < 2) return ui.toast("Potrzebne są co najmniej dwa zrzuty tego samego modułu")
         val picked = BooleanArray(files.size)
         AlertDialog.Builder(ui).setTitle("Zaznacz dwa zrzuty")
@@ -236,8 +247,10 @@ class ServicePage(private val ui: MainActivity) {
         }
     }
 
-    private fun edit(p: Procedure) {
-        val modules = Vehicle.MODULES.filter { it.tx !in Vehicle.PROTECTED }
+    private fun edit(p: Procedure, own: EcuModule? = null) {
+        // Nieznany moduł z pełnego skanu musi być na liście, inaczej kod trafiłby do ECM.
+        val target = own ?: Vehicle.MODULES.firstOrNull { it.tx == p.tx && it.bus == p.bus } ?: EcuModule("%03X".format(p.tx), "Nieznany moduł", p.tx, p.bus)
+        val modules = (Vehicle.MODULES + target).distinct().filter { it.tx !in Vehicle.PROTECTED }
         val name = field("Nazwa", p.name).apply { inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES }
         val module = Spinner(ui).apply {
             adapter = ArrayAdapter(ui, android.R.layout.simple_spinner_dropdown_item, modules.map { "${it.name} – ${it.title}" })
@@ -265,7 +278,7 @@ class ServicePage(private val ui: MainActivity) {
             }.show()
     }
 
-    private fun battery() = ui.operation("Test akumulatora") { v ->
+    fun battery() = ui.operation("Test akumulatora") { v ->
         ui.toast("Uruchom silnik w ciągu 30 sekund")
         val u = mutableListOf<Double>()
         val end = System.currentTimeMillis() + 30_000

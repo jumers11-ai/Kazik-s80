@@ -464,6 +464,26 @@ class ProtocolTest {
         assertTrue(car().connectionTest().contains("Silnik odpowiada"))
     }
 
+    @Test fun elementTestsOnlyReadAndJudge() {
+        val known = Vehicle.MODULES.map { it.tx }.toSet()
+        assertTrue(Check.ALL.all { it.tx in known && it.signals.isNotEmpty() })
+        assertEquals(Check.ALL.size, Check.ALL.map { it.name }.toSet().size)
+        fun c(name: String) = Check.ALL.first { it.name.startsWith(name) }
+        fun v(name: String, vararg d: List<Double>) = c(name).evaluate(d.toList()).first
+        assertEquals(Verdict.OK, v("Ciśnienie paliwa", listOf(388.8), listOf(400.0, 408.7))) // odczyty z prawdziwego S80
+        assertEquals(Verdict.WARN, v("Ciśnienie paliwa", listOf(400.0), listOf(250.0)))
+        assertEquals(Verdict.UNKNOWN, v("Ciśnienie paliwa", listOf(400.0), listOf()))
+        assertEquals(Verdict.OK, v("Wybierak", listOf(0.0, 1.0, 2.0, 3.0)))
+        assertEquals(Verdict.WARN, v("Wybierak", listOf(0.0, 1.0)))
+        assertEquals(Verdict.WARN, v("Czujniki prędkości", listOf(25.0), listOf(25.0), listOf(0.0), listOf(25.0)))
+        assertEquals(Verdict.WARN, v("Czujnik doładowania", listOf(100.0), listOf(100.0), listOf(800.0)))
+        assertEquals(Verdict.OK, v("Silniczki", listOf(0.1, 9.0), listOf(0.1, 8.0)))
+        // Test przez protokół, na symulowanym aucie.
+        val car = car()
+        val charge = c("Ładowanie")
+        assertEquals(Verdict.OK, charge.evaluate(charge.signals.map { listOf(it.read(car)!!) }).first)
+    }
+
     @Test fun valuesSeenInRealS80() {
         fun p(id: Int) = P3.OTHER.first { it.id == id }
         assertNull(p(0x2B35).value(intArrayOf(0x7F, 0xFF))) // pokazywało 1310,7 mm

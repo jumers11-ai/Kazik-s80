@@ -18,6 +18,7 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.PopupMenu
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
@@ -41,8 +42,11 @@ class MainActivity : AppCompatActivity() {
     private val moduleAdapter = CardAdapter()
     private val dtcAdapter = CardAdapter()
     private val serviceAdapter = CardAdapter()
-    private lateinit var service: ServicePage
-    private lateinit var extra: ExtraPage
+    internal lateinit var service: ServicePage
+        private set
+    internal lateinit var extra: ExtraPage
+        private set
+    private lateinit var modulePage: ModulePage
     private val recorder = TripRecorder(this)
     private val prefs by lazy { getSharedPreferences("live", MODE_PRIVATE) }
 
@@ -81,6 +85,18 @@ class MainActivity : AppCompatActivity() {
         ui.rvDtc.adapter = dtcAdapter
         service = ServicePage(this)
         extra = ExtraPage(this)
+        modulePage = ModulePage(this)
+        ui.btnModuleBack.setOnClickListener { modulePage.back() }
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                // Z danych otwartych w module wracamy do modułu, a stamtąd do listy.
+                if (tab == 0 && modulePage.module != null) return showTab(1)
+                if (tab == 1 && modulePage.back()) return
+                isEnabled = false
+                onBackPressedDispatcher.onBackPressed()
+                isEnabled = true
+            }
+        })
         ui.btnMore.setOnClickListener { extra.menu() }
         ui.rvService.layoutManager = LinearLayoutManager(this)
         ui.rvService.adapter = serviceAdapter
@@ -342,7 +358,10 @@ class MainActivity : AppCompatActivity() {
         recorder.show(f)
     }
 
-    internal fun renderService() = serviceAdapter.submit(service.cards())
+    internal fun renderService() {
+        serviceAdapter.submit(service.cards())
+        if (modulePage.module != null) renderModules()
+    }
 
     private fun disconnect() {
         finishRecording()
@@ -522,7 +541,7 @@ class MainActivity : AppCompatActivity() {
         "Aplikacja wyśle zapytania tylko do odczytu na około 240 adresów. Zajmie to kilka minut.\n\n" +
             "Rób to na postoju, z włączonym zapłonem i zgaszonym silnikiem.") { scan(full = true) }
 
-    private fun renderModules() {
+    internal fun renderModules() {
         val v = car
         val list = v?.found.orEmpty()
         ui.tvModulesHint.text = when {
@@ -530,45 +549,47 @@ class MainActivity : AppCompatActivity() {
             list.isEmpty() -> "${busInfo(v)} Naciśnij „Skanuj”."
             else -> "${busInfo(v)} Dotknij modułu, aby zobaczyć funkcje."
         }
+        modulePage.sync(list)
+        val open = modulePage.module
+        ui.btnModuleBack.visibility = if (open == null) View.GONE else View.VISIBLE
+        ui.btnScan.visibility = if (open == null) View.VISIBLE else View.GONE
+        ui.btnProbe.visibility = ui.btnScan.visibility
+        if (open != null) {
+            ui.btnModuleBack.text = modulePage.backLabel
+            ui.tvModulesHint.text = modulePage.title
+            moduleAdapter.submit(modulePage.cards(idents[open].orEmpty()))
+            return
+        }
         moduleAdapter.submit(list.map { m ->
             CardItem("${m.name} · ${m.bus} · 0x%03X".format(m.tx),
                 listOf(m.title, idents[m].orEmpty()).filter { it.isNotEmpty() }.joinToString("\n"),
                 if (m.verified) "OK" else "ADRES NIEPEWNY",
-                if (m.verified) Tone.OK else Tone.WARN) { moduleActions(m) }
+                if (m.verified) Tone.OK else Tone.WARN) { modulePage.open(m) }
         })
     }
 
     private fun busInfo(v: Vehicle) =
         if (v.session.autoSwitch) "HS-CAN i MS-CAN (automatycznie)." else "Magistrala ${v.session.bus}-CAN."
 
-    private fun moduleActions(m: EcuModule) {
-        val names = arrayOf("Odczytaj kody błędów", "Skasuj kody błędów", "Odczytaj DID", "Zrzut zakresu DID")
-        AlertDialog.Builder(this).setTitle("${m.name} – ${m.title}").setItems(names) { _, i ->
-            when (i) {
-                0 -> operation("Kody ${m.name}") { v ->
-                    val list = io { v.moduleDtcs(m) }
-                    info("Kody ${m.name}", if (list.isEmpty()) "Brak kodów błędów."
-                        else list.joinToString("\n\n") { "${it.code} · ${it.state.label}\n${it.description}" })
-                }
-                1 -> confirm("Skasować kody w ${m.name}?",
-                    "Zapisz je najpierw, jeśli mogą się przydać. Rób to na postoju, przy zgaszonym silniku.") {
-                    operation("Kasowanie ${m.name}") { v ->
-                        io { v.clearModule(m) }
-                        val left = io { v.moduleDtcs(m) }.size
-                        info("Kody ${m.name}", if (left == 0) "Skasowane." else "Pozostało kodów: $left. Usterka może być nadal obecna.")
-                    }
-                }
-                2 -> prompt("DID modułu ${m.name}", "np. F190") { t ->
-                    val did = t.toIntOrNull(16)
-                    if (did == null || did !in 0..0xFFFF) toast("Podaj liczbę szesnastkową 0000–FFFF")
-                    else operation("Odczyt DID") { v ->
-                        val raw = io { v.readDid(m, did) }
-                        info("DID %04X".format(did), "${raw.hex()}\n\n${Vehicle.asText(raw)}")
-                    }
-                }
-                3 -> prompt("Zakres DID ${m.name}", "np. F180-F19F") { t -> sweep(m, t) }
-            }
-        }.show()
+    internal fun askDidRead(m: EcuModule) = prompt("DID modułu ${m.name}", "np. F190") { t ->
+        val did = t.toIntOrNull(16)
+        if (did == null || did !in 0..0xFFFF) toast("Podaj numer DID: od 1 do 4 znaków, np. F190")
+        else operation("Odczyt DID") { v ->
+            val raw = io { v.readDid(m, did) }
+            info("DID %04X".format(did), "${raw.hex()}\n\n${Vehicle.asText(raw)}")
+        }
+    }
+
+    internal fun askSweep(m: EcuModule) = prompt("Zakres DID ${m.name}", "np. F180-F19F") { t -> sweep(m, t) }
+
+    internal fun modulesToTop() = ui.rvModules.scrollToPosition(0)
+
+    internal fun liveCount(m: EcuModule) = available().count { it.module == m.name }
+
+    internal fun openLive(m: EcuModule) {
+        if (recorder.active) return toast("Najpierw zatrzymaj nagrywanie")
+        setModule(m.name)
+        showTab(0)
     }
 
     private fun sweep(m: EcuModule, range: String) {
@@ -663,7 +684,7 @@ class MainActivity : AppCompatActivity() {
         info("Kasowanie kodów", "$report\n\nOdczytaj kody ponownie, aby sprawdzić, czy nie wróciły.")
     }
 
-    private fun readFreezeFrame() = operation("Stop-klatka") { v ->
+    internal fun readFreezeFrame() = operation("Stop-klatka") { v ->
         val f = io { v.freezeFrame(livePids) }
         info("Stop-klatka", if (f == null) "Sterownik nie ma zapisanej stop-klatki."
             else "Zapisana przez kod ${f.first}\n\n" +
@@ -737,7 +758,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun hsReady(v: Vehicle) = v.session.autoSwitch || v.session.bus == Bus.HS
 
-    private fun readReadiness() = operation("Testy gotowości") { v ->
+    internal fun readReadiness() = operation("Testy gotowości") { v ->
         val r = io { v.readiness() }
         info("Testy gotowości", "Kontrolka MIL: ${if (r.mil) "włączona" else "wyłączona"}\nLiczba kodów: ${r.count}\n\n" +
             r.monitors.joinToString("\n") { (n, done) -> "${if (done) "✓" else "…"} $n: ${if (done) "zakończony" else "niezakończony"}" })
