@@ -145,7 +145,10 @@ class ServicePage(private val ui: MainActivity) {
                     when {
                         now == b.data -> ui.toast("Moduł ma już tę wartość")
                         now.size != b.data.size -> throw Refused("długość danych w module jest inna niż w kopii")
-                        else -> write(m, b.did, now, b.data)
+                        // Okno czeka, aż ta operacja się skończy; write() uruchamia następną.
+                        else -> ui.confirm("Przywrócić wartość?", "Teraz: ${now.toIntArray().hex()}\nZ kopii: ${b.data.toIntArray().hex()}") {
+                            write(m, b.did, now, b.data)
+                        }
                     }
                 }
             }.show()
