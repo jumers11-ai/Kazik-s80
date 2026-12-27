@@ -8,7 +8,7 @@ import org.junit.Test
 class ProtocolTest {
     private fun car(kind: SimulatorLink.Kind = SimulatorLink.Kind.OBDLINK) =
         Vehicle(DiagSession(SimulatorLink(kind, 0)).apply { open() })
-    private fun ecu(tx: Int) = Vehicle.MODULES.first { it.tx == tx }
+    private fun ecu(tx: Int) = (Vehicle.MODULES + EcuModule("X", "", tx, Bus.HS)).first { it.tx == tx }
     private fun Vehicle.scan(full: Boolean = false) = scanList(full).filter { ping(it) }.map { it.name }
 
     /** Adapter z zapisanymi odpowiedziami. */
@@ -240,6 +240,7 @@ class ProtocolTest {
         assertThrows(Refused::class.java) { v.writeDid(cem, 0xDA01, intArrayOf(1)) }
         assertThrows(Refused::class.java) { v.writeDid(cem, 0xF190, IntArray(17)) }
         assertThrows(NegativeResponse::class.java) { v.writeDid(cem, 0xDA03, intArrayOf(1)) }
+        assertTrue(Vehicle.MODULES.filter { it.name in setOf("SRS", "BCM", "EPB", "PSCM", "SAS", "FSM") }.all { it.tx in Vehicle.PROTECTED })
         for (tx in Vehicle.PROTECTED) {
             assertNotNull(Vehicle.refusal(tx, intArrayOf(0x2E, 0xDA, 1, 0)))
             assertNotNull(Vehicle.refusal(tx, intArrayOf(0x31, 1, 2, 3)))
@@ -369,6 +370,40 @@ class ProtocolTest {
         }
         val keys = Edc16.params(0x11, true).map { it.key }
         assertEquals(keys.size, keys.toSet().size)
+    }
+
+    @Test fun p3TableNeedsProof() {
+        val v = car()
+        val c = v.checkP3()!!
+        assertEquals(c.compared.joinToString { "${it.ref.pid} ${it.obd} ${it.volvo}" }, Edc16.Verdict.MATCH, c.verdict)
+        assertNull(scripted().checkP3())
+        val all = P3.ECM + P3.OTHER
+        all.forEach { assertNotNull(it.name, Formula.parse(it.formula)); assertEquals(it, ExtraParam.decode(it.encode())) }
+        assertEquals(all.size, all.map { it.name }.toSet().size)
+        assertEquals(12.4, v.extra(P3.ECM[0])!!, 0.001)
+        assertNotNull(v.extra(P3.OTHER.first { it.bus == Bus.MS }))
+    }
+
+    @Test fun healthAndConfig() {
+        val v = car()
+        val h = v.health().associate { it.first.label to it.second }
+        assertEquals("312", h["Udane wypalania"])
+        assertEquals("41 42 43 44 45 46 47 48", h["Cylinder 1"])
+        assertEquals("250000 km", h["Przebieg"])
+        assertNull(h["Poziom oleju"]) // brak odpowiedzi nie może wyglądać jak wartość
+        val raw = v.readDid(ecu(0x726), P3.CONFIG_DID)
+        assertEquals(254, raw.size)
+        val c = P3.decodeConfig(raw)!!.toMap()
+        assertEquals("D5244T4 (D5 185 KM)", c["Silnik"])
+        assertEquals("TF-80SC AWD (automat)", c["Skrzynia"])
+        assertNull(P3.decodeConfig(raw.copyOf().also { it[6] = 1 })) // zła suma kontrolna
+    }
+
+    @Test fun faultDescriptions() {
+        fun d(c: String) = Dtc("", c, DtcState.ACTIVE).description
+        assertTrue(d("P2263-00").startsWith("Układ doładowania"))
+        assertTrue(d("P0675-13").endsWith("przerwa w obwodzie"))
+        assertTrue(d("P1234").contains("Volvo"))
     }
 
     @Test fun onlyReadsSkipConfirmation() {

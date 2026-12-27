@@ -42,7 +42,7 @@ class SimulatorLink(private val kind: Kind = Kind.OBDLINK, private val delayMs: 
         0x733 to Mod("31320987", Bus.MS, mutableListOf(intArrayOf(0x9A, 0x10, 0x11, 0x08))),
         0x740 to Mod("31252525", Bus.MS, mutableListOf(intArrayOf(0x91, 0x23, 0x13, 0x09))),
         0x741 to Mod("31252526", Bus.MS, mutableListOf()),
-        0x7A0 to Mod("31310177", Bus.MS, mutableListOf(intArrayOf(0xC1, 0x40, 0x00, 0x08)))
+        0x784 to Mod("31310177", Bus.MS, mutableListOf(intArrayOf(0xC1, 0x40, 0x00, 0x08)))
     )
     private var header = 0x7DF
     private var bus = Bus.HS
@@ -79,6 +79,7 @@ class SimulatorLink(private val kind: Kind = Kind.OBDLINK, private val delayMs: 
             return listOf("OK")
         }
         if (d2) return listOf(d2Answer(c.chunked(2).map { it.toInt(16) }))
+        lookupP3(header, bus, c)?.let { return frames(header + 8, listOf(0x62) + it) }
         val m = mods[header]?.takeIf { it.bus == bus && (bus == Bus.HS || kind != Kind.PLAIN) } ?: return listOf("NO DATA")
         val bytes = c.chunked(2).map { it.toInt(16) }
         val request = if (framing) bytes else when (bytes[0] shr 4) {
@@ -96,6 +97,41 @@ class SimulatorLink(private val kind: Kind = Kind.OBDLINK, private val delayMs: 
         }
         val r = answer(m, request) ?: return listOf("NO DATA")
         return frames(header + 8, r)
+    }
+
+    /** Dane P3 zgodne z OBD symulatora; kilka modułów, bez kompletu. */
+    private fun lookupP3(tx: Int, b: Bus, c: String): List<Int>? {
+        if (!c.startsWith("22") || c.length != 6 || !framing || (b == Bus.MS && kind == Kind.PLAIN)) return null
+        val did = c.drop(2).toInt(16)
+        val ecm = mods.getValue(0x7E0)
+        fun obd(pid: Int) = obd(ecm, listOf(1, pid))!!.drop(2)
+        fun two(x: List<Int>) = x[0] * 256 + x[1]
+        fun w(v: Int) = listOf(v shr 8 and 0xFF, v and 0xFF)
+        val v: List<Int> = when (Triple(tx, b, did)) {
+            Triple(0x7E0, Bus.HS, 0xD954) -> w(3631)
+            Triple(0x7E0, Bus.HS, 0xD96F) -> w(two(obd(0x0C)) / 4)
+            Triple(0x7E0, Bus.HS, 0xD941) -> w(obd(0x0B)[0] * 10)
+            Triple(0x7E0, Bus.HS, 0xD9E4) -> w(obd(0x0B)[0] * 10 + 40)
+            Triple(0x7E0, Bus.HS, 0xD937) -> w(1010)
+            Triple(0x7E0, Bus.HS, 0xDA02) -> w(two(obd(0x23)))
+            Triple(0x7E0, Bus.HS, 0xD93B) -> w(721)
+            Triple(0x7E0, Bus.HS, 0xD9AA) -> w(2981)
+            Triple(0x7E0, Bus.HS, 0xD9F2) -> w(1240)
+            Triple(0x7E0, Bus.HS, 0xD9F3) -> w(18)
+            Triple(0x7E0, Bus.HS, 0xD9F9) -> w(5231)
+            Triple(0x7E0, Bus.HS, 0xDB11) -> List(20) { 0 } + w(312) + w(340) + listOf(9) + List(7) { 0 }
+            Triple(0x7E0, Bus.HS, 0xDB0B) -> List(40) { 0x41 + it % 16 }
+            Triple(0x7E1, Bus.HS, 0x1E3F) -> w(78)
+            Triple(0x7E1, Bus.HS, 0x6310) -> listOf(if (drive == Drive.DRIVING) 3 else 0)
+            Triple(0x726, Bus.HS, 0x402A) -> listOf(162)
+            Triple(0x726, Bus.HS, 0x4027) -> w(841)
+            Triple(0x726, Bus.HS, 0xF106) -> (MutableList(252) { 1 }.also { it[4] = 9; it[8] = 4; it[10] = 1; it[21] = 2; it[22] = 2; it[51] = 8; it[53] = 2; it[58] = 2 })
+                .let { listOf(252, it.sum() % 256) + it }
+            Triple(0x720, Bus.MS, 0x61BB) -> listOf(3, 0xD0, 0x90)
+            Triple(0x733, Bus.MS, 0x9A1B) -> w(7744)
+            else -> return null
+        }
+        return w(did) + v
     }
 
     private var d2 = false

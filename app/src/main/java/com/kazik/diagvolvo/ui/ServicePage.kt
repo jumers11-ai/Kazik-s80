@@ -36,6 +36,8 @@ class ServicePage(private val ui: MainActivity) {
             sim.drive = SimulatorLink.Drive.values().let { it[(sim.drive.ordinal + 1) % it.size] }
             ui.renderService()
         }
+        out += CardItem("Raport zdrowia auta", "DPF i liczba wypalań, kody wtryskiwaczy, akumulator, skrzynia, przebieg i serwis.", "ODCZYT", Tone.OK) { health() }
+        out += CardItem("Konfiguracja auta", "Silnik, skrzynia, zbiornik, tempomat, interwał serwisowy zapisane w CEM.", "ODCZYT", Tone.OK) { config() }
         out += CardItem("Kodowanie", "Odczyt i zmiana wartości DID w module. Przed zapisem powstaje kopia, po zapisie jest odczyt kontrolny.",
             "ZAPIS", Tone.BAD) { pickModule("Kodowanie: wybierz moduł") { m -> askDid(m) } }
         out += CardItem("Kopie zapasowe kodowania", "Przywróć wartość sprzed zmiany.") { showBackups() }
@@ -83,6 +85,24 @@ class ServicePage(private val ui: MainActivity) {
         if (list.isEmpty()) return ui.toast("Najpierw przeskanuj moduły")
         AlertDialog.Builder(ui).setTitle(title)
             .setItems(list.map { "${it.name} – ${it.title}" }.toTypedArray()) { _, i -> then(list[i]) }.show()
+    }
+
+    // --------------------------------------------------------------- odczyty
+
+    private fun health() = ui.operation("Raport zdrowia") { v ->
+        val h = io { v.health { t -> ui.runOnUiThread { ui.progress(t) } } }
+        ui.info("Raport zdrowia auta", if (h.isEmpty()) "Żaden moduł nie podał tych danych. Twój rocznik może używać innych identyfikatorów." else
+            h.groupBy { it.first.group }.entries.joinToString("\n\n") { (g, l) -> g + "\n" + l.joinToString("\n") { "${it.first.label}: ${it.second}" } } +
+                "\n\nIdentyfikatory pochodzą z V60 D3 (2012). Jeśli wartość wygląda nierealnie, nie ufaj jej." +
+                (if (v.session.autoSwitch) "" else " Przebieg i serwis wymagają MS-CAN."), share = h.isNotEmpty())
+    }
+
+    private fun config() = ui.operation("Konfiguracja auta") { v ->
+        val cem = Vehicle.MODULES.first { it.name == "CEM" }
+        val d = io { v.readDid(cem, P3.CONFIG_DID) }
+        val c = P3.decodeConfig(d)
+        ui.info("Konfiguracja auta", if (c == null) "CEM odpowiedział (${d.size} bajtów), ale układ danych jest inny niż w znanym P3, więc go nie tłumaczę.\n\n${d.hex()}"
+            else c.joinToString("\n") { "${it.first}: ${it.second}" } + "\n\nSuma kontrolna się zgadza.\n\n${d.hex()}", share = true)
     }
 
     // -------------------------------------------------------------- kodowanie

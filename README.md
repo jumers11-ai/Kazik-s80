@@ -20,11 +20,12 @@ wersji trzeba odinstalować poprzednią.
 
 - **Live:** ponad 50 parametrów SAE J1979 i wyliczane doładowanie. Wybierasz, które widać (także zestawy: turbo,
   DPF i EGR, paliwo, temperatury), i nagrywasz je do CSV. Nagranie można przeanalizować w aplikacji.
-- **Więcej danych:** wykrywanie danych Volvo EDC16C31 (włączane tylko po zgodności z OBD), stan
-  akumulatora z CEM, wyszukiwanie zmieniających się DID i własne parametry ze wzorem.
+- **Dane Volvo:** masa sadzy DPF, temperatury spalin, doładowanie i ciśnienie zadane, skrzynia,
+  akumulator, hamulce, klimatyzacja. Dane silnika są włączane tylko po zgodności z OBD. Do tego wyszukiwanie zmieniających się DID i własne parametry ze wzorem.
 - **Moduły:** skan znanych modułów i pełny skan adresów, identyfikacja, kody każdego modułu,
   odczyt i przeszukiwanie DID.
 - **Kody:** zapisane i oczekujące kody OBD, kody modułów (UDS), stop-klatka, kasowanie.
+- **Raport zdrowia i konfiguracja auta:** wypalania DPF, kody wtryskiwaczy, przebieg, dane z CEM.
 - **Serwis:** kodowanie DID z kopią zapasową i odczytem kontrolnym, zrzuty konfiguracji i ich
   porównanie, restart modułu, test akumulatora, instrukcje resetu serwisu i wymiany tylnych klocków.
 - **Adaptacje i procedury serwisowe:** uruchamianie UDS 0x31. Kody trzeba wpisać samemu.
@@ -42,7 +43,7 @@ wersji trzeba odinstalować poprzednią.
 
 ## Zanim użyjesz w aucie
 
-Aplikacja była sprawdzona tylko na symulatorze. Pewne są adresy ECM i TCM. Pozostałe pochodzą
+Aplikacja była sprawdzona tylko na symulatorze. Na innych autach P3 potwierdzono adresy ECM, TCM, CEM i BCM. Pozostałe pochodzą
 od społeczności i mają oznaczenie „ADRES NIEPEWNY”. Zacznij od odczytów, na postoju.
 
 - Adapter: ELM327 z klasycznym Bluetooth, sparowany wcześniej w ustawieniach telefonu
@@ -63,5 +64,6 @@ Aplikacja najpierw tylko nasłuchuje. Jeśli nie usłyszy poprawnego ruchu, nicz
 ## Licencje
 
 Dane i część rozwiązań pochodzą z OpenVolvoDiag (MIT), a analiza przejazdu i zrzuty są wzorowane
-na VolvoDiagToolkit (MIT). Zobacz `THIRD_PARTY_LICENSES.md`.
+na VolvoDiagToolkit (MIT). Identyfikatory P3 pochodzą z volvo-v60-can (MIT).
+Zobacz `THIRD_PARTY_LICENSES.md`.
 Projekt nieoficjalny, niezwiązany z Volvo Cars. Nazwa i logo Volvo należą do ich właściciela.

@@ -70,7 +70,7 @@ object TripAnalysis {
                     })
                 }
             }
-            col(ObdPid.EGT, ObdPid.DPF_TEMP)?.let { e ->
+            (col(ObdPid.EGT, ObdPid.DPF_TEMP) ?: cols.entries.firstOrNull { it.key.startsWith("Spaliny przed") }?.value)?.let { e ->
                 val w = hotWindows(t, e)
                 append("\nWYPALANIE DPF\n")
                 if (w.isEmpty()) append("Nie wykryto (spaliny powyżej 450 °C przez co najmniej 20 s).\n")

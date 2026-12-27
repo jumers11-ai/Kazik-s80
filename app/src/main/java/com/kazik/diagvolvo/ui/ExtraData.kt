@@ -32,54 +32,52 @@ class ExtraData(private val ui: MainActivity) {
         if (ui.car == null) return ui.toast("Najpierw połącz się z autem")
         if (ui.recording()) return ui.toast("Najpierw zatrzymaj nagrywanie")
         AlertDialog.Builder(ui).setTitle("Więcej danych rzeczywistych")
-            .setItems(arrayOf("Wykryj dane Volvo EDC16", "Stan i prąd akumulatora (CEM)", "Szukaj zmieniających się danych",
+            .setItems(arrayOf("Wykryj dane Volvo", "Szukaj zmieniających się danych",
                 "Dodaj własny parametr", "Usuń dodatkowe parametry")) { _, i ->
-                when (i) { 0 -> detect(); 1 -> battery(); 2 -> hunt(); 3 -> edit(0x7E0, null); 4 -> remove() }
+                when (i) { 0 -> detect(); 1 -> hunt(); 2 -> edit(0x7E0, null); 3 -> remove() }
             }.show()
     }
 
-    private fun detect() = ui.confirm("Wykryj dane Volvo EDC16", "Uruchom silnik i zostaw go na biegu jałowym, na postoju.\n\n" +
-        "Aplikacja tylko czyta. Porówna dane z tablicy dla EDC16C31 (Volvo V50) z odczytem OBD i włączy je tylko wtedy, gdy się zgodzą.") {
-        ui.operation("Wykrywanie EDC16") { v ->
-            val c = io { v.checkEdc16() }
-            if (c == null) {
-                ui.info("Brak protokołu D2", "Silnik nie odpowiada w starszym protokole Volvo. Twój sterownik używa pewnie UDS, więc tablica z V50 się nie przyda.\n\n" +
-                    "Użyj „Szukaj zmieniających się danych”.")
-                return@operation
-            }
-            val table = c.compared.joinToString("\n") { x ->
-                "${x.ref.pid.label}: Volvo ${formatValue(x.volvo)}, OBD ${x.obd?.let { formatValue(it) } ?: "brak"} " +
-                    when (x.ok) { true -> "✓"; false -> "✗"; null -> "–" }
-            }
-            if (c.verdict == Edc16.Verdict.MISMATCH) {
-                ui.info("Tablica nie pasuje", "Sterownik odpowiada pod adresem %02X, ale wartości się nie zgadzają. Niczego nie dodano, bo dane byłyby fałszywe.\n\n".format(c.address) + table, share = true)
-                return@operation
-            }
-            val sure = c.verdict == Edc16.Verdict.MATCH
-            val found = Edc16.params(c.address, sure).filter { p ->
+    private fun detect() = ui.confirm("Wykryj dane Volvo", "Uruchom silnik i zostaw go na biegu jałowym, na postoju.\n\n" +
+        "Aplikacja tylko czyta. Dane silnika włączy dopiero, gdy zgodzą się z odczytem OBD. Potrwa to około minuty.") {
+        ui.operation("Wykrywanie danych") { v ->
+            val found = mutableListOf<ExtraParam>()
+            val report = StringBuilder()
+            suspend fun answering(list: List<ExtraParam>): List<ExtraParam> = list.filter { p ->
+                ensureActive()
                 ui.progress(p.name)
-                io { try { v.extra(p) != null } catch (e: NoResponse) { false } catch (e: NegativeResponse) { false } }
+                io { try { v.extra(p) != null } catch (e: NoResponse) { false } catch (e: NegativeResponse) { false } catch (e: BusError) { false } }
             }
-            store(params().filter { it.source != Source.D2 } + found)
-            ui.info("Dodano parametrów: ${found.size}", (if (sure) "Wartości kontrolne zgadzają się z OBD. Pozostałe parametry pochodzą z tej samej tablicy, ale nie da się ich sprawdzić przez OBD."
-                else "OBD milczy, więc nie było z czym porównać. Wartości wyglądają wiarygodnie, ale mają znak (?).") + "\n\n$table", share = true)
+            suspend fun engine(name: String, c: Vehicle.Edc16Check, params: (Boolean) -> List<ExtraParam>) {
+                report.append("SILNIK – $name\n")
+                c.compared.forEach { x ->
+                    report.append("${x.ref.pid.label}: Volvo ${formatValue(x.volvo)}, OBD ${x.obd?.let { formatValue(it) } ?: "brak"} ${when (x.ok) { true -> "✓"; false -> "✗"; null -> "–" }}\n")
+                }
+                if (c.verdict == Edc16.Verdict.MISMATCH) report.append("Wartości się nie zgadzają, więc nic nie dodano.\n\n")
+                else {
+                    val ok = answering(params(c.verdict == Edc16.Verdict.MATCH))
+                    found += ok
+                    report.append("Dodano: ${ok.size}" + (if (c.verdict == Edc16.Verdict.UNSURE) " (niepewne, OBD milczy)" else "") + "\n\n")
+                }
+            }
+            val p3 = io { v.checkP3() }
+            if (p3 != null) engine("dane P3 (UDS)", p3) { sure -> P3.ECM.map { it.copy(sure = sure) } }
+            if (found.isEmpty()) {
+                val d2 = io { v.checkEdc16() }
+                if (d2 != null) engine("dane EDC16C31 (D2)", d2) { sure -> Edc16.params(d2.address, sure) }
+                else if (p3 == null) report.append("SILNIK\nBrak odpowiedzi w obu protokołach Volvo. Użyj „Szukaj zmieniających się danych”.\n\n")
+            }
+            val other = answering(P3.OTHER.filter { it.bus == Bus.HS || v.session.autoSwitch })
+            found += other
+            report.append("INNE MODUŁY\nDodano: ${other.size} z ${P3.OTHER.size}. Mają znak (?), bo nie ma ich z czym porównać.")
+            store(params().filter { p -> p.source != Source.D2 && (P3.ECM + P3.OTHER).none { it.tx == p.tx && it.id == p.id } } + found)
+            ui.info("Dodano parametrów: ${found.size}", report.toString() +
+                if (found.isEmpty()) "" else "\n\nWybierz potrzebne w Live → Wybierz. Im mniej, tym szybsze odświeżanie.", share = true)
         }
-    }
-
-    private fun battery() = ui.operation("Akumulator (CEM)") { v ->
-        val lines = mutableListOf<String>()
-        val found = ExtraParam.BATTERY.filter { p ->
-            val x = io { try { v.extra(p) } catch (e: NoResponse) { null } catch (e: NegativeResponse) { null } }
-            lines += "${p.name}: ${x?.let { formatValue(it) + " " + p.unit } ?: "brak odpowiedzi"}"
-            x != null
-        }
-        if (found.isNotEmpty()) store(params() + found)
-        ui.info("Akumulator", lines.joinToString("\n") + if (found.isEmpty()) "\n\nTwój CEM nie podaje tych danych. Starsze roczniki mogą nie mieć czujnika akumulatora."
-            else "\n\nDodano do Live ze znakiem (?), bo identyfikatory pochodzą z V70 P3 i nie są potwierdzone w S80.")
     }
 
     private fun hunt() {
-        val ranges = listOf(0xD000..0xD1FF, 0x1000..0x11FF, 0x0100..0x02FF, 0xF400..0xF4FF)
+        val ranges = listOf(0xD900..0xDBFF, 0xD000..0xD1FF, 0x1000..0x11FF, 0x0100..0x02FF, 0xF400..0xF4FF)
         AlertDialog.Builder(ui).setTitle("Zakres DID w sterowniku silnika")
             .setItems(ranges.map { "%04X–%04X".format(it.first, it.last) }.toTypedArray() + "Inny zakres…") { _, i ->
                 if (i < ranges.size) hunt(ranges[i])

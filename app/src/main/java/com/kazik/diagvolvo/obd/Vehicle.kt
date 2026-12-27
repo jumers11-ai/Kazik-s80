@@ -49,6 +49,39 @@ class Vehicle(val session: DiagSession) {
         return p.value(r.drop(3).toIntArray())
     }
 
+    /** Porównuje identyfikatory P3 sterownika silnika z OBD. Null, gdy żaden nie odpowiada. */
+    fun checkP3(): Edc16Check? = compare(ECM, P3.ECM_REFS) { id ->
+        session.request(ECM, intArrayOf(0x22, id shr 8, id and 0xFF)).drop(3).toIntArray()
+    }.takeIf { it.compared.isNotEmpty() }
+
+    private fun compare(address: Int, refs: List<Edc16.Ref>, read: (Int) -> IntArray): Edc16Check {
+        use(Bus.HS)
+        fun <T> quiet(f: () -> T): T? = try { f() }
+            catch (e: NoResponse) { null } catch (e: NegativeResponse) { null } catch (e: BusError) { null }
+        val out = refs.mapNotNull { r ->
+            // OBD tuż przed odczytem Volvo, żeby porównywać tę samą chwilę.
+            val obd = quiet { live(r.pid) }
+            quiet { read(r.id) }?.let { Formula.parse(r.formula)!!.eval(it) }?.let { Edc16.Compared(r, obd, it) }
+        }
+        return Edc16Check(address, out, Edc16.verdict(out))
+    }
+
+    /** Odczyty raportu zdrowia; każde DID czytane raz, choć zasila kilka pozycji. */
+    fun health(progress: (String) -> Unit = {}): List<Pair<P3.Item, String>> {
+        val out = mutableListOf<Pair<P3.Item, String>>()
+        for ((k, items) in P3.HEALTH.groupBy { Triple(it.tx, it.bus, it.did) }) {
+            progress(items[0].group)
+            val d = try { raw(k.first, intArrayOf(0x22, k.third shr 8, k.third and 0xFF), k.second).drop(3).toIntArray() }
+                catch (e: NoResponse) { continue } catch (e: NegativeResponse) { continue } catch (e: BusError) { continue }
+            for (i in items) {
+                val v = P3.healthValue(i, d)
+                if (v != null) out += i to "%.1f %s".format(v, i.unit).trim().replace(".0", "")
+                else if (i.formula == null && d.size >= i.from + i.size) out += i to d.copyOfRange(i.from, i.from + i.size).hex()
+            }
+        }
+        return out
+    }
+
     class Edc16Check(val address: Int, val compared: List<Edc16.Compared>, val verdict: Edc16.Verdict)
 
     /** Szuka protokołu D2 i sprawdza, czy tablica z V50 pasuje do tego sterownika. Null = brak D2. */
@@ -57,12 +90,7 @@ class Vehicle(val session: DiagSession) {
         fun d2(a: Int, id: Int) = try { session.readD2(a, id) }
             catch (e: NoResponse) { null } catch (e: NegativeResponse) { IntArray(0) }
         val address = Edc16.ADDRESSES.firstOrNull { d2(it, 0x05) != null || d2(it, 0x2D) != null } ?: return null
-        val out = Edc16.REFS.mapNotNull { r ->
-            // OBD tuż przed D2, żeby porównywać tę samą chwilę.
-            val obd = try { live(r.pid) } catch (e: NoResponse) { null } catch (e: NegativeResponse) { null } catch (e: BusError) { null }
-            d2(address, r.id)?.let { Formula.parse(r.formula)!!.eval(it) }?.let { Edc16.Compared(r, obd, it) }
-        }
-        return Edc16Check(address, out, Edc16.verdict(out))
+        return compare(address, Edc16.REFS) { session.readD2(address, it) }
     }
 
     fun vin(): String {
@@ -251,19 +279,33 @@ class Vehicle(val session: DiagSession) {
     companion object {
         const val ECM = 0x7E0
 
+        /**
+         * Adresy z OpenVolvoDiag i volvo-v60-can (MIT). verified = odpowiadał na prawdziwym aucie P3.
+         * Moduły, co do których źródła się różnią (DIM, SRS, napęd 4x4), są pod oboma adresami;
+         * na liście pojawi się tylko ten, który odpowie.
+         */
         val MODULES = listOf(
             EcuModule("ECM", "Sterownik silnika", 0x7E0, Bus.HS, true),
-            EcuModule("TCM", "Skrzynia biegów (Geartronic)", 0x7E1, Bus.HS, true),
-            EcuModule("CEM", "Centralny moduł elektroniczny", 0x726, Bus.HS),
-            EcuModule("DIM", "Zestaw wskaźników", 0x720, Bus.HS),
-            EcuModule("SRS", "Poduszki powietrzne", 0x737, Bus.HS),
-            EcuModule("BCM", "Hamulce (ABS/DSTC)", 0x760, Bus.HS),
+            EcuModule("TCM", "Skrzynia biegów (Geartronic TF-80SC)", 0x7E1, Bus.HS, true),
+            EcuModule("CEM", "Centralny moduł elektroniczny", 0x726, Bus.HS, true),
+            EcuModule("BCM", "Hamulce (ABS/DSTC)", 0x760, Bus.HS, true),
+            EcuModule("DEM", "Napęd 4x4 (Haldex)", 0x7A0, Bus.HS),
+            EcuModule("AWD", "Napęd 4x4 (adres alternatywny)", 0x703, Bus.HS),
+            EcuModule("EPB", "Hamulec postojowy", 0x756, Bus.HS),
             EcuModule("PSCM", "Wspomaganie kierownicy", 0x730, Bus.HS),
-            EcuModule("AWD", "Napęd na cztery koła", 0x703, Bus.HS),
+            EcuModule("SAS", "Czujnik kąta skrętu", 0x797, Bus.HS),
+            EcuModule("SRS", "Poduszki powietrzne", 0x737, Bus.HS),
+            EcuModule("SRS", "Poduszki powietrzne (adres alternatywny)", 0x772, Bus.HS),
+            EcuModule("FSM", "Radar / kamera przednia", 0x764, Bus.HS),
+            EcuModule("DIM", "Zestaw wskaźników", 0x720, Bus.HS),
+            EcuModule("DIM", "Zestaw wskaźników", 0x720, Bus.MS),
             EcuModule("CCM", "Klimatyzacja", 0x733, Bus.MS),
             EcuModule("DDM", "Drzwi kierowcy", 0x740, Bus.MS),
             EcuModule("PDM", "Drzwi pasażera", 0x741, Bus.MS),
-            EcuModule("ICM", "Multimedia", 0x7A0, Bus.MS)
+            EcuModule("ICM", "Multimedia", 0x784, Bus.MS),
+            EcuModule("KVM", "Dostęp bezkluczykowy", 0x731, Bus.MS),
+            EcuModule("PAM", "Czujniki parkowania", 0x736, Bus.MS),
+            EcuModule("CPM", "Ogrzewanie postojowe", 0x7E3, Bus.MS)
         )
         private val IDENT = listOf(
             0xF187 to "Numer części", 0xF188 to "Numer oprogramowania", 0xF18A to "Dostawca",
@@ -280,7 +322,7 @@ class Vehicle(val session: DiagSession) {
         )
 
         /** Poduszki, hamulce i kierownica: błąd w tych modułach zagraża życiu. */
-        val PROTECTED = setOf(0x737, 0x760, 0x730)
+        val PROTECTED = setOf(0x737, 0x772, 0x760, 0x756, 0x730, 0x797, 0x764)
 
         /** Powód, dla którego aplikacja nie wyśle żądania, albo null. */
         fun refusal(tx: Int, req: IntArray): String? {
@@ -296,7 +338,7 @@ class Vehicle(val session: DiagSession) {
                 routine in 0xFF00..0xFFFF -> "procedury kasowania pamięci są zablokowane"
                 sid == 0x2E && id in 0xF180..0xF19F -> "VIN i numery identyfikacyjne są tylko do odczytu"
                 tx in PROTECTED && sid !in setOf(0x10, 0x14) ->
-                    "moduły poduszek, hamulców i kierownicy są tylko do odczytu"
+                    "moduły poduszek, hamulców, kierownicy i radaru są tylko do odczytu"
                 else -> null
             }
         }

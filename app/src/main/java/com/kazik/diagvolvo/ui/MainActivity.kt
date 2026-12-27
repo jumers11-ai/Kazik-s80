@@ -229,10 +229,11 @@ class MainActivity : AppCompatActivity() {
             .setPositiveButton("Pokaż") { _, _ -> save { on[it] } }
             .setNegativeButton("Anuluj", null)
             .setNeutralButton("Zestawy") { _, _ ->
-                val names = listOf("Wszystkie") + PRESETS.keys
+                val volvo = "Dane Volvo"
+                val names = listOf("Wszystkie") + PRESETS.keys + volvo
                 AlertDialog.Builder(this).setTitle("Zestawy danych").setItems(names.toTypedArray()) { _, n ->
                     val set = PRESETS[names[n]]
-                    val hits = all.indices.filter { set == null || all[it].key in set }
+                    val hits = all.indices.filter { i -> if (names[n] == volvo) ':' in all[i].key else set == null || all[i].key in set }
                     if (hits.isEmpty()) toast("Auto nie obsługuje danych z tego zestawu") else save { it in hits }
                 }.show()
             }.show()
@@ -678,7 +679,7 @@ class MainActivity : AppCompatActivity() {
         val mail = getString(R.string.author_contact)
         AlertDialog.Builder(this).setTitle(R.string.app_name)
             .setMessage("Wersja ${BuildConfig.VERSION_NAME}\nAutor: ${getString(R.string.author_name)}\nKontakt: $mail\n\n" +
-                "Protokół i dane PID na podstawie OpenVolvoDiag, analiza przejazdu i zrzuty wzorowane na VolvoDiagToolkit, skąd pochodzi też tablica EDC16 (licencje MIT).\n\n" +
+                "Protokół i dane PID na podstawie OpenVolvoDiag, analiza przejazdu i zrzuty wzorowane na VolvoDiagToolkit, skąd pochodzi też tablica EDC16. Identyfikatory P3 z volvo-v60-can Samuela Viklunda (licencje MIT).\n\n" +
                 "Aplikacja nieoficjalna, niezwiązana z Volvo Cars.")
             .setPositiveButton("OK", null)
             .setNeutralButton("Napisz") { _, _ ->
