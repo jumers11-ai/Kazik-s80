@@ -20,15 +20,32 @@ jobs:
           distribution: temurin
           java-version: "17"
       - uses: gradle/actions/setup-gradle@v4
-      - name: Testy i budowa APK
+      - name: Testy
         run: |
           set -o pipefail
-          ./gradlew --no-daemon testDebugUnitTest assembleDebug 2>&1 | tee build.log || {
+          ./gradlew --no-daemon testDebugUnitTest 2>&1 | tee build.log || {
             grep -E '^e: |FAILED|error:' build.log | head -10 | sed 's/^/::error::/'
             exit 1
           }
-      - name: Nazwij plik
-        run: cp app/build/outputs/apk/debug/app-debug.apk Kazik-Diag-Volvo.apk
+      - name: Sprawdź hasło klucza
+        if: github.event_name != 'pull_request'
+        env:
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          [ -n "$KEY_PASSWORD" ] || { echo "::error::Brak sekretu KEY_PASSWORD (Settings > Secrets and variables > Actions)"; exit 1; }
+          keytool -list -keystore signing/kazik.p12 -storepass:env KEY_PASSWORD > /dev/null || { echo "::error::Sekret KEY_PASSWORD jest nieprawidłowy"; exit 1; }
+      - name: Budowa APK
+        env:
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          ./gradlew --no-daemon assembleDebug
+          cp app/build/outputs/apk/debug/app-debug.apk Kazik-Diag-Volvo.apk
+      - name: Sprawdź podpis
+        if: github.event_name != 'pull_request'
+        run: |
+          signer=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
+          "$signer" verify --print-certs Kazik-Diag-Volvo.apk | tee certs.txt
+          grep -q "2e3445edd77002f0197bb150d293f53ea8d961a9f417f791d6823dfb45f60fd3" certs.txt || { echo "::error::APK ma inny podpis niż stały klucz"; exit 1; }
       - uses: actions/upload-artifact@v4
         with:
           name: Kazik-Diag-Volvo

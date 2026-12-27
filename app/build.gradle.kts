@@ -11,11 +11,24 @@ android {
         applicationId = "com.kazik.diagvolvo"
         minSdk = 24
         targetSdk = 34
-        versionCode = 9
-        versionName = "1.8"
+        versionCode = 10
+        versionName = "1.9"
+    }
+
+    // Stały klucz, dzięki któremu nową wersję instaluje się na starą. Hasło jest tylko w sekretach GitHuba.
+    val keyPassword = System.getenv("KEY_PASSWORD").orEmpty()
+    if (keyPassword.isNotEmpty()) signingConfigs.create("kazik") {
+        storeFile = rootProject.file("signing/kazik.p12")
+        storeType = "PKCS12"
+        storePassword = keyPassword
+        keyAlias = "kazik"
+        this.keyPassword = keyPassword
     }
 
     buildTypes {
+        debug {
+            signingConfigs.findByName("kazik")?.let { signingConfig = it }
+        }
         release {
             isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")

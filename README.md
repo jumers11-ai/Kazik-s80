@@ -13,8 +13,9 @@ Autor: **Kazik** · kontakt: huminiakk@gmail.com
 
 Wypchnięcie tagu `v*` (np. `v1.0`) tworzy wydanie w zakładce **Releases** z plikiem APK.
 
-To wersja debug, a każdy przebieg podpisuje ją innym kluczem. Przed instalacją nowszej
-wersji trzeba odinstalować poprzednią.
+Od wersji 1.9 każdy APK ma ten sam podpis, więc nowszą wersję instaluje się na starszą bez utraty
+danych. Wersję 1.8 i starsze trzeba raz odinstalować. Klucz `signing/kazik.p12` jest zaszyfrowany,
+a hasło do niego jest w sekrecie `KEY_PASSWORD`.
 
 ## Funkcje
 
