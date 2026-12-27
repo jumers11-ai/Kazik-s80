@@ -406,6 +406,60 @@ class ProtocolTest {
         assertTrue(d("P1234").contains("Volvo"))
     }
 
+    /** Auto, w którym silnik słucha tylko pod nagłówkiem [header]. */
+    private fun carWithEcmOn(header: String, reply: String): Pair<Vehicle, MutableList<String>> {
+        val sent = mutableListOf<String>()
+        var sh = ""
+        val link = object : ElmLink {
+            override val name = "test"
+            override fun monitor(durationMs: Long) = listOf("0A0 01 02", "1A5 03")
+            override fun close() {}
+            override fun command(cmd: String, timeoutMs: Long): List<String> {
+                sent += cmd
+                if (cmd.startsWith("ATSH")) sh = cmd.drop(4)
+                return when {
+                    cmd == "ATRV" -> listOf("12.1V")
+                    cmd.startsWith("AT") -> listOf("OK")
+                    cmd.startsWith("ST") -> listOf("?")
+                    sh == header && cmd == "0100" -> listOf("18 DA F1 18 06 41 00 00 00 00 00".takeIf { header.length == 6 } ?: "", "$reply 06 41 00 98 3B A0 12")
+                    sh == header && cmd == "010C" -> listOf("$reply 04 41 0C 1A F8")
+                    sh == "756" && cmd == "3E00" -> listOf("75E 02 7E 00")
+                    else -> listOf("NO DATA")
+                }
+            }
+        }
+        return Vehicle(DiagSession(link).apply { open() }) to sent
+    }
+
+    @Test fun engineFoundByFunctionalAddress() {
+        val (v, _) = carWithEcmOn("7DF", "7E8")
+        assertTrue(0x0C in v.findEcm())
+        assertEquals(EcmPath.FUNCTIONAL, v.session.ecmPath)
+        assertEquals(1726.0, v.live(ObdPid.RPM)!!, 0.0)
+        assertTrue(v.ping(ecu(0x756)))
+        assertEquals(1726.0, v.live(ObdPid.RPM)!!, 0.0)
+        assertTrue(v.ping(ecu(0x7E0)))
+    }
+
+    @Test fun engineFoundBy29BitAddress() {
+        val (v, sent) = carWithEcmOn("DB33F1", "18 DA F1 10")
+        assertTrue(0x0C in v.findEcm()) // odpowiedź skrzyni (18) jest pominięta
+        assertEquals(EcmPath.EXT29, v.session.ecmPath)
+        assertEquals(1726.0, v.live(ObdPid.RPM)!!, 0.0)
+        assertTrue(v.ping(ecu(0x756))) // powrót do 11 bitów
+        assertEquals("ATSP6", sent.last { it.startsWith("ATSP") })
+        assertEquals(1726.0, v.live(ObdPid.RPM)!!, 0.0)
+    }
+
+    @Test fun silentEngineIsExplained() {
+        val (v, _) = carWithEcmOn("XXX", "")
+        assertThrows(NoResponse::class.java) { v.findEcm() }
+        assertEquals(EcmPath.PHYSICAL, v.session.ecmPath)
+        val t = v.connectionTest()
+        assertTrue(t, t.contains("EPB 756: odpowiada") && t.contains("ECM 7E0: brak odpowiedzi") && t.contains("pozycji II") && t.contains("2 ramek"))
+        assertTrue(car().connectionTest().contains("Silnik odpowiada"))
+    }
+
     @Test fun onlyReadsSkipConfirmation() {
         assertTrue(Vehicle.isReadOnly(intArrayOf(0x22, 0xF1, 0x90)))
         for (sid in listOf(0x04, 0x10, 0x11, 0x14, 0x27, 0x2E, 0x2F, 0x31))

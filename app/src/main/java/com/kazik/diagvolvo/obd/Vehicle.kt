@@ -3,6 +3,7 @@ package com.kazik.diagvolvo.obd
 import com.kazik.diagvolvo.elm.Bus
 import com.kazik.diagvolvo.elm.BusError
 import com.kazik.diagvolvo.elm.DiagSession
+import com.kazik.diagvolvo.elm.EcmPath
 import com.kazik.diagvolvo.elm.NegativeResponse
 import com.kazik.diagvolvo.elm.NoResponse
 import com.kazik.diagvolvo.elm.hex
@@ -23,6 +24,57 @@ class Vehicle(val session: DiagSession) {
     val found = mutableListOf<EcuModule>()
 
     // ---------------------------------------------------------------- OBD-II
+
+    /** Szuka silnika po kolei wszystkimi sposobami i zostaje przy tym, który działa. */
+    fun findEcm(): Set<Int> {
+        var last: Exception = NoResponse("brak odpowiedzi modułu")
+        for (path in EcmPath.values()) {
+            session.ecmPath = path
+            try { return supportedPids() }
+            catch (e: NegativeResponse) { return emptySet() }
+            catch (e: NoResponse) { last = e }
+            catch (e: BusError) { last = e }
+        }
+        session.ecmPath = EcmPath.PHYSICAL
+        throw last
+    }
+
+    /** Test tylko do odczytu, który pokazuje, na jakim etapie urywa się łączność z silnikiem. */
+    fun connectionTest(progress: (String) -> Unit = {}): String = buildString {
+        fun step(name: String, f: () -> String) {
+            progress(name)
+            append("$name: " + try { f() } catch (e: NoResponse) { "brak odpowiedzi" }
+                catch (e: NegativeResponse) { "odpowiada (${e.message})" } catch (e: BusError) { "${e.message}" } + "\n")
+        }
+        var volts = 0.0
+        step("Napięcie") {
+            val t = session.rawAt("ATRV").joinToString(" ")
+            volts = Regex("\\d+\\.\\d+").find(t)?.value?.toDoubleOrNull() ?: 0.0
+            t + if (volts > 13.2) " (silnik pracuje)" else " (silnik zgaszony)"
+        }
+        for (ext in listOf(false, true)) step("Ruch na HS-CAN, ${if (ext) 29 else 11} bit") {
+            val (ids, errors) = session.listen(ext)
+            "${ids.size} ramek, ${ids.toSet().size} ID, błędów: $errors ${ids.toSet().sorted().take(12)}"
+        }
+        val before = session.ecmPath
+        var ecm = false
+        for (p in EcmPath.values()) step("Silnik przez ${p.label}") {
+            session.ecmPath = p
+            session.request(ECM, intArrayOf(0x01, 0x00)).hex().also { ecm = true }
+        }
+        session.ecmPath = before
+        for (a in Edc16.ADDRESSES) step("Silnik przez D2 %02X".format(a)) { session.readD2(a, 0x05).hex().also { ecm = true } }
+        val answered = mutableListOf<String>()
+        for (m in MODULES.filter { it.bus == Bus.HS }) step("${m.name} %03X".format(m.tx)) {
+            session.request(m.tx, intArrayOf(0x3E, 0x00)); answered += m.name; "odpowiada"
+        }
+        append("\nWNIOSEK\n" + when {
+            ecm -> "Silnik odpowiada. Dotknij żółtego napisu „Brak ECM”, aby połączyć się z nim ponownie."
+            volts > 13.2 -> "Silnik pracuje, a sterownik milczy w każdym znanym protokole. Wyślij ten raport."
+            answered.isNotEmpty() -> "Część modułów działa, a silnik śpi. Najpewniej stacyjka nie jest w pozycji II. Uruchom silnik i powtórz test."
+            else -> "Żaden moduł nie odpowiada. Włącz zapłon i sprawdź, czy adapter siedzi w gnieździe do końca."
+        })
+    }
 
     fun supportedPids(): Set<Int> {
         val out = mutableSetOf<Int>()
@@ -140,6 +192,7 @@ class Vehicle(val session: DiagSession) {
     // ------------------------------------------------------------------- UDS
 
     fun ping(m: EcuModule): Boolean = answers(m, intArrayOf(0x3E, 0x00)) ||
+        (m.tx == ECM && answers(m, intArrayOf(0x01, 0x00))) ||
         answers(m, intArrayOf(0x22, 0xF1, 0x90)) // część modułów reaguje tylko na odczyt
 
     private fun answers(m: EcuModule, req: IntArray): Boolean {
@@ -291,9 +344,9 @@ class Vehicle(val session: DiagSession) {
             EcuModule("BCM", "Hamulce (ABS/DSTC)", 0x760, Bus.HS, true),
             EcuModule("DEM", "Napęd 4x4 (Haldex)", 0x7A0, Bus.HS),
             EcuModule("AWD", "Napęd 4x4 (adres alternatywny)", 0x703, Bus.HS),
-            EcuModule("EPB", "Hamulec postojowy", 0x756, Bus.HS),
+            EcuModule("EPB", "Hamulec postojowy", 0x756, Bus.HS, true),
             EcuModule("PSCM", "Wspomaganie kierownicy", 0x730, Bus.HS),
-            EcuModule("SAS", "Czujnik kąta skrętu", 0x797, Bus.HS),
+            EcuModule("SAS", "Czujnik kąta skrętu", 0x797, Bus.HS, true),
             EcuModule("SRS", "Poduszki powietrzne", 0x737, Bus.HS),
             EcuModule("SRS", "Poduszki powietrzne (adres alternatywny)", 0x772, Bus.HS),
             EcuModule("FSM", "Radar / kamera przednia", 0x764, Bus.HS),

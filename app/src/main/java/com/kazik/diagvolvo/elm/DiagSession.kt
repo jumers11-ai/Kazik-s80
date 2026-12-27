@@ -4,6 +4,11 @@ import java.io.IOException
 
 enum class Bus { HS, MS }
 
+/** Sposób adresowania sterownika silnika; roczniki P3 się tu różnią. */
+enum class EcmPath(val label: String) {
+    PHYSICAL("7E0 (11 bit)"), FUNCTIONAL("7DF (11 bit, rozgłoszeniowo)"), EXT29("18DB33F1 (29 bit)")
+}
+
 /** Moduł odmówił wykonania żądania (UDS 7F). */
 class NegativeResponse(val service: Int, val code: Int) :
     Exception("odmowa 0x%02X: %s".format(code, NRC[code] ?: "nieznany powód")) {
@@ -45,6 +50,10 @@ class DiagSession(private val link: ElmLink, private val log: (String) -> Unit =
     private var msVerified = false
     private var target = -1
     private var d2 = false
+    private var x29 = "" // nagłówek w trybie OBD 29-bitowym, pusty poza nim
+    private var engine29 = 0x10
+
+    var ecmPath = EcmPath.PHYSICAL
 
     fun open() {
         // Po ATZ adapter restartuje się i może wypisać śmieci - liczy się linia z "ELM"/"OBD".
@@ -69,7 +78,7 @@ class DiagSession(private val link: ElmLink, private val log: (String) -> Unit =
      * trzeba rozłączyć, bo nie wiadomo, do której magistrali jest podpięty.
      */
     fun selectBus(b: Bus) {
-        leaveD2()
+        leaveExtended()
         try {
             configure(b)
             // Przy stałym okablowaniu (OBDLink) wystarczy sprawdzić MS-CAN raz na połączenie.
@@ -113,12 +122,18 @@ class DiagSession(private val link: ElmLink, private val log: (String) -> Unit =
     @Synchronized
     fun request(tx: Int, payload: IntArray): IntArray {
         require(payload.size in 1..MAX_REQUEST) { "Żądanie musi mieć 1-$MAX_REQUEST bajtów" }
-        leaveD2()
-        select(tx)
+        val obd = payload[0] < 0x10
+        if (tx == 0x7E0 && ecmPath == EcmPath.EXT29) return answer(payload, send29(payload, obd), 0x7E8)
+        leaveExtended()
+        select(tx, if (tx == 0x7E0 && obd && ecmPath == EcmPath.FUNCTIONAL) 0x7DF else tx)
         val lines = if (payload.size <= 7) at(line(payload.toList())) else sendLong(tx, payload)
+        return answer(payload, lines, tx + 8)
+    }
+
+    private fun answer(payload: IntArray, lines: List<String>, rx: Int): IntArray {
         val sid = payload[0]
         var pending = false
-        for (m in ElmFrames.messages(lines, tx + 8)) {
+        for (m in ElmFrames.messages(lines, rx)) {
             if (m[0] == 0x7F && m.size >= 3 && m[1] == sid) {
                 if (m[2] == 0x78) { pending = true; continue }
                 throw NegativeResponse(sid, m[2])
@@ -138,6 +153,7 @@ class DiagSession(private val link: ElmLink, private val log: (String) -> Unit =
     fun readD2(address: Int, id: Int): IntArray {
         if (bus != Bus.HS) throw NoResponse("wymaga HS-CAN")
         if (!d2) {
+            leaveExtended()
             d2 = true // ustawione przed komendami, żeby błąd w połowie też został posprzątany
             target = -1
             must("ATSP7") // 29 bit, 500 kbit/s
@@ -162,11 +178,59 @@ class DiagSession(private val link: ElmLink, private val log: (String) -> Unit =
         throw NoResponse("brak odpowiedzi w protokole D2")
     }
 
-    private fun leaveD2() {
-        if (!d2) return
+    /** Zapytanie OBD/UDS z adresami 29-bitowymi (ISO 15765-4). Linie wracają w postaci 11-bitowej. */
+    private fun send29(payload: IntArray, functional: Boolean): List<String> {
+        if (bus != Bus.HS) throw NoResponse("wymaga HS-CAN")
+        require(payload.size <= 7) { "Za długie żądanie dla adresowania 29-bitowego" }
+        if (x29.isEmpty()) {
+            leaveExtended()
+            x29 = "?" // przed komendami, żeby błąd w połowie też został posprzątany
+            target = -1
+            must("ATSP7")
+            must("ATCAF1")
+            must("ATCP18")
+            must("ATCF18DAF100") // odpowiedzi do testera F1 od dowolnego modułu
+            must("ATCM1FFFFF00")
+            at("ATFCSM0")
+        }
+        val header = if (functional) "DB33F1" else "DA%02XF1".format(engine29)
+        if (x29 != header) { must("ATSH$header"); x29 = header }
+        val lines = at(line(payload.toList()))
+        val frames = lines.map { it.uppercase().replace(" ", "") }.filter { it.length > 10 && it.startsWith("18DAF1") }
+        // Na rozgłoszenie odpowiada też skrzynia; silnik ma najniższy adres.
+        val from = frames.minOfOrNull { it.substring(6, 8) } ?: return lines.filter { l -> !l.uppercase().replace(" ", "").startsWith("18DA") }
+        if (functional) engine29 = from.toInt(16)
+        return frames.filter { it.substring(6, 8) == from }.map { "7E8" + it.drop(8) }
+    }
+
+    /** Nasłuch HS-CAN bez nadawania: identyfikatory słyszane w ciągu sekundy i liczba błędów. */
+    fun listen(extended: Boolean): Pair<List<String>, Int> {
+        leaveExtended()
+        if (bus != Bus.HS) throw NoResponse("wymaga HS-CAN")
+        try {
+            if (extended) must("ATSP7")
+            at("ATCSM1")
+            at("ATCAF0")
+            at(if (extended) "ATCF00000000" else "ATCF000")
+            at(if (extended) "ATCM00000000" else "ATCM000")
+            val lines = link.monitor(1_000)
+            log("> ATMA\n< ${lines.take(20).joinToString(" | ")}")
+            val n = if (extended) 8 else 3
+            val ids = lines.map { it.uppercase().replace(" ", "") }
+                .filter { l -> l.length > n && l.length % 2 == n % 2 && l.all { it in '0'..'9' || it in 'A'..'F' } }.map { it.take(n) }
+            return ids to lines.count { it.contains("ERROR", true) }
+        } finally {
+            at("ATCAF1")
+            configure(Bus.HS)
+        }
+    }
+
+    private fun leaveExtended() {
+        if (!d2 && x29.isEmpty()) return
         must("ATCAF1")
         configure(Bus.HS)
         d2 = false
+        x29 = ""
     }
 
     /** ELM327 nie dzieli długich żądań, więc ramki ISO-TP składamy sami w trybie ATCAF0. */
@@ -209,7 +273,7 @@ class DiagSession(private val link: ElmLink, private val log: (String) -> Unit =
     private fun line(b: List<Int>) = b.joinToString("") { "%02X".format(it) }
 
     /** Komenda AT z konsoli. Zmienia stan adaptera, więc cel jest ustawiany od nowa. */
-    fun rawAt(cmd: String): List<String> = at(cmd).also { target = -1 }
+    fun rawAt(cmd: String): List<String> { leaveExtended(); return at(cmd).also { target = -1 } }
 
     fun close() = link.close()
 
@@ -226,17 +290,18 @@ class DiagSession(private val link: ElmLink, private val log: (String) -> Unit =
         return (1..n).all { req[it] == resp[it] }
     }
 
-    private fun select(tx: Int) {
-        if (target == tx) return
+    private fun select(tx: Int, header: Int = tx) {
+        val key = header * 0x1000 + tx
+        if (target == key) return
         val id = "%03X".format(tx)
-        must("ATSH$id")
+        must("ATSH%03X".format(header))
         must("ATCRA%03X".format(tx + 8))
         // Jawny Flow Control: bez niego moduły spoza 7E0-7E7 nie dosyłają dalszych ramek.
         // Najstarsze klony tych komend nie znają ("?") - wtedy zostaje tryb automatyczny.
         at("ATFCSH$id")
         at("ATFCSD300000")
         at("ATFCSM1")
-        target = tx
+        target = key
     }
 
     private fun must(cmd: String) {

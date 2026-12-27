@@ -85,6 +85,7 @@ class MainActivity : AppCompatActivity() {
         tabs().forEachIndexed { i, b -> b.setOnClickListener { showTab(i) } }
         ui.btnRefresh.setOnClickListener { checkPermission() }
         ui.btnConnect.setOnClickListener { if (car == null) connect() else disconnect() }
+        ui.tvStatus.setOnClickListener { if (car != null && livePids.isEmpty()) retryEcm() }
         ui.btnMenu.setOnClickListener { showMenu() }
         ui.btnScan.setOnClickListener { scan(full = false) }
         ui.btnProbe.setOnClickListener { confirmProbe() }
@@ -149,7 +150,7 @@ class MainActivity : AppCompatActivity() {
                     link = l
                     val v = Vehicle(DiagSession(l, ::log).apply { open() })
                     // Adapter bywa gotowy, gdy auto śpi - połączenie ma sens także bez odpowiedzi ECM.
-                    val pids = try { v.supportedPids() }
+                    val pids = try { v.findEcm() }
                         catch (e: NoResponse) { null }
                         catch (e: BusError) { null }
                         catch (e: NegativeResponse) { emptySet() }
@@ -162,8 +163,7 @@ class MainActivity : AppCompatActivity() {
                 ui.btnConnect.text = "Rozłącz"
                 status(if (pids == null) "● Brak ECM" else "● ${v.session.name}",
                     if (pids == null) Tone.WARN else Tone.OK)
-                if (pids == null) info("Sterownik silnika milczy",
-                    "Adapter działa, ale auto nie odpowiada. Włącz zapłon i połącz się ponownie.")
+                if (pids == null) ecmSilent()
                 renderModules()
                 poll()
             } catch (e: CancellationException) {
@@ -177,6 +177,28 @@ class MainActivity : AppCompatActivity() {
                 ui.btnConnect.isEnabled = true
             }
         }
+    }
+
+    private fun ecmSilent() {
+        AlertDialog.Builder(this).setTitle("Sterownik silnika milczy")
+            .setMessage("Adapter działa. Uruchom silnik i naciśnij „Spróbuj ponownie”.\n\n" +
+                "Bez uruchamiania: włóż kluczyk i, nie dotykając hamulca, przytrzymaj START kilka sekund, aż zapalą się wszystkie kontrolki. Krótkie naciśnięcie włącza tylko pozycję I, w której silnik nie odpowiada.")
+            .setPositiveButton("Spróbuj ponownie") { _, _ -> retryEcm() }
+            .setNeutralButton("Test połączenia") { _, _ -> connectionTest() }
+            .setNegativeButton("Zamknij", null).show()
+    }
+
+    private fun retryEcm() = operation("Szukanie sterownika silnika") { v ->
+        val pids = io { try { v.findEcm() } catch (e: NoResponse) { null } catch (e: BusError) { null } }
+        if (pids == null) return@operation ecmSilent()
+        setLivePids(pids)
+        status("● ${v.session.name}", Tone.OK)
+        toast("Silnik odpowiada: ${v.session.ecmPath.label}")
+    }
+
+    private fun connectionTest() = operation("Test połączenia") { v ->
+        val text = io { v.connectionTest { t -> runOnUiThread { progress(t) } } }
+        info("Test połączenia", "${v.session.version} ${v.session.chip}\n$text", share = true)
     }
 
     private fun setLivePids(supported: Set<Int>?) {
@@ -613,6 +635,7 @@ class MainActivity : AppCompatActivity() {
             if (auto) null else
                 (if (car?.session?.bus == Bus.MS) "Wróć na HS-CAN" else "Przełącz na MS-CAN") to { switchBus() },
             "Więcej danych live" to { extra.menu() },
+            "Test połączenia" to { connectionTest() },
             "Informacje o adapterze" to { adapterInfo() },
             "Udostępnij raport" to { share(report()) },
             "O aplikacji" to { about() }
@@ -666,7 +689,7 @@ class MainActivity : AppCompatActivity() {
     private fun report(): String = buildString {
         append("${getString(R.string.app_name)} ${BuildConfig.VERSION_NAME}\n")
         append(DateFormat.getDateTimeInstance().format(Date())).append("\n")
-        append("Adapter: ${car?.session?.name ?: "brak"} ${car?.session?.version.orEmpty()} ${car?.session?.chip.orEmpty()}\nMS-CAN automatycznie: ${if (car?.session?.autoSwitch == true) "tak" else "nie"}\n\nMODUŁY\n")
+        append("Adapter: ${car?.session?.name ?: "brak"} ${car?.session?.version.orEmpty()} ${car?.session?.chip.orEmpty()}\nSilnik: ${car?.session?.ecmPath?.label.orEmpty()}\nMS-CAN automatycznie: ${if (car?.session?.autoSwitch == true) "tak" else "nie"}\n\nMODUŁY\n")
         car?.found.orEmpty().forEach { append("${it.name} ${it.bus} %03X\n".format(it.tx)).append(idents[it].orEmpty()).append("\n") }
         append("\nPID-Y OBD: ${livePids.map { it.pid }.distinct().joinToString(" ") { "%02X".format(it) }}\n")
         append("\nKODY BŁĘDÓW\n")
