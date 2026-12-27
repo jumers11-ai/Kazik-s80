@@ -39,6 +39,7 @@ class DiagSession(private val link: ElmLink, private val log: (String) -> Unit =
     var autoSwitch = false
         private set
     private var stn = false
+    private var msVerified = false
     private var target = -1
 
     fun open() {
@@ -62,7 +63,9 @@ class DiagSession(private val link: ElmLink, private val log: (String) -> Unit =
     fun selectBus(b: Bus) {
         try {
             configure(b)
-            verify(b)
+            // Przy stałym okablowaniu (OBDLink) wystarczy sprawdzić MS-CAN raz na połączenie.
+            if (!autoSwitch || (b == Bus.MS && !msVerified)) verify(b)
+            if (b == Bus.MS) msVerified = true
             bus = b
         } catch (e: BusError) {
             if (autoSwitch) { configure(Bus.HS); bus = Bus.HS }

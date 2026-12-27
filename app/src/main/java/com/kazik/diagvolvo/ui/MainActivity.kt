@@ -46,7 +46,7 @@ class MainActivity : AppCompatActivity() {
     private var pollJob: Job? = null
     private var opJob: Job? = null
 
-    private val idents = mutableMapOf<Int, String>()
+    private val idents = mutableMapOf<EcuModule, String>()
     private var dtcs: List<Dtc> = emptyList()
     private var dtcNotes: List<String> = emptyList()
     private var dtcRead = false
@@ -109,21 +109,23 @@ class MainActivity : AppCompatActivity() {
         devices = devices.sortedByDescending { d ->
             listOf("OBD", "ELM", "VLINK", "VGATE", "KONNWEI").any { d.name.orEmpty().contains(it, true) }
         }
-        val names = devices.map { it.name ?: it.address } + "Tryb demo (bez auta)"
+        val names = devices.map { it.name ?: it.address } + SimulatorLink.Kind.values().map { it.label }
         ui.spinnerDevices.adapter =
             ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, names)
         if (devices.isEmpty()) toast("Włącz Bluetooth i sparuj ELM327 w ustawieniach telefonu")
     }
 
     private fun connect() {
-        val device = devices.getOrNull(ui.spinnerDevices.selectedItemPosition)
+        val pos = ui.spinnerDevices.selectedItemPosition
+        val device = devices.getOrNull(pos)
+        val sim = SimulatorLink.Kind.values().getOrElse(pos - devices.size) { SimulatorLink.Kind.OBDLINK }
         ui.btnConnect.isEnabled = false
         ui.btnConnect.text = "Łączę…"
         lifecycleScope.launch {
             var link: ElmLink? = null
             try {
                 val (v, pids) = withContext(Dispatchers.IO) {
-                    val l = if (device == null) SimulatorLink() else BluetoothLink(device)
+                    val l = if (device == null) SimulatorLink(sim) else BluetoothLink(device)
                     link = l
                     val v = Vehicle(DiagSession(l, ::log).apply { open() })
                     // Adapter bywa gotowy, gdy auto śpi - połączenie ma sens także bez odpowiedzi ECM.
@@ -194,7 +196,7 @@ class MainActivity : AppCompatActivity() {
     private fun poll() {
         pollJob?.cancel()
         val v = car ?: return
-        if (tab != 0 || livePids.isEmpty() || v.session.bus != Bus.HS || opJob?.isActive == true) return
+        if (tab != 0 || livePids.isEmpty() || !hsReady(v) || opJob?.isActive == true) return
         pollJob = lifecycleScope.launch {
             try {
                 while (isActive) {
@@ -262,17 +264,22 @@ class MainActivity : AppCompatActivity() {
         v.found.clear()
         idents.clear()
         renderModules()
-        val known = v.knownModules()
-        val rest = if (full) v.probeAddresses().filter { a -> known.none { it.tx == a } } else emptyList()
-        val all = known.map { it.tx } + rest
+        val all = v.scanList(full)
+        var msProblem: String? = null
         try {
-            all.forEachIndexed { i, tx ->
+            for ((i, m) in all.withIndex()) {
                 ensureActive()
-                val m = v.moduleFor(tx)
-                progress("${i + 1}/${all.size}  ${m.name}")
-                if (io { v.ping(tx) }) {
+                if (m.bus == Bus.MS && msProblem != null) continue
+                progress("${i + 1}/${all.size}  ${m.bus}-CAN  ${m.name}")
+                val answered = try { io { v.ping(m) } } catch (e: BusError) {
+                    // Kłopot z MS-CAN nie może przekreślić wyników z HS-CAN.
+                    if (m.bus == Bus.HS || !v.session.autoSwitch) throw e
+                    msProblem = e.message
+                    false
+                }
+                if (answered) {
                     v.found += m
-                    idents[tx] = io { v.identify(m) }.joinToString("\n") { "${it.first}: ${it.second}" }
+                    idents[m] = io { v.identify(m) }.joinToString("\n") { "${it.first}: ${it.second}" }
                     renderModules()
                 }
             }
@@ -280,6 +287,7 @@ class MainActivity : AppCompatActivity() {
             renderModules()
         }
         toast("Znaleziono modułów: ${v.found.size}")
+        msProblem?.let { info("Moduły MS-CAN pominięte", it) }
     }
 
     private fun confirmProbe() = confirm("Pełny skan adresów",
@@ -291,16 +299,19 @@ class MainActivity : AppCompatActivity() {
         val list = v?.found.orEmpty()
         ui.tvModulesHint.text = when {
             v == null -> "Połącz się z adapterem, aby przeskanować moduły."
-            list.isEmpty() -> "Magistrala ${v.session.bus}-CAN. Naciśnij „Skanuj”."
-            else -> "Magistrala ${v.session.bus}-CAN. Dotknij modułu, aby zobaczyć funkcje."
+            list.isEmpty() -> "${busInfo(v)} Naciśnij „Skanuj”."
+            else -> "${busInfo(v)} Dotknij modułu, aby zobaczyć funkcje."
         }
         moduleAdapter.submit(list.map { m ->
-            CardItem("${m.name} · 0x%03X".format(m.tx),
-                listOf(m.title, idents[m.tx].orEmpty()).filter { it.isNotEmpty() }.joinToString("\n"),
+            CardItem("${m.name} · ${m.bus} · 0x%03X".format(m.tx),
+                listOf(m.title, idents[m].orEmpty()).filter { it.isNotEmpty() }.joinToString("\n"),
                 if (m.verified) "OK" else "ADRES NIEPEWNY",
                 if (m.verified) Tone.OK else Tone.WARN) { moduleActions(m) }
         })
     }
+
+    private fun busInfo(v: Vehicle) =
+        if (v.session.autoSwitch) "HS-CAN i MS-CAN (automatycznie)." else "Magistrala ${v.session.bus}-CAN."
 
     private fun moduleActions(m: EcuModule) {
         val names = arrayOf("Odczytaj kody błędów", "Skasuj kody błędów", "Odczytaj DID", "Przeszukaj zakres DID")
@@ -368,7 +379,7 @@ class MainActivity : AppCompatActivity() {
             catch (e: NoResponse) { notes += "$name: ${e.message}" }
             catch (e: BusError) { notes += "$name: ${e.message}" }
         }
-        if (v.session.bus == Bus.HS) part("OBD") { v.obdDtcs() }
+        if (hsReady(v)) part("OBD") { v.obdDtcs() }
         for (m in v.found.toList()) { ensureActive(); part(m.name) { v.moduleDtcs(m) } }
         if (v.found.isEmpty()) notes += "Odczytano tylko kody OBD silnika. Przeskanuj moduły, aby czytać całe auto."
         dtcs = list; dtcNotes = notes; dtcRead = true
@@ -397,7 +408,6 @@ class MainActivity : AppCompatActivity() {
                     (if (i == 0) "Wyzeruje to też testy gotowości i stop-klatkę. " else "") +
                         "Operacji nie można cofnąć. Rób to na postoju, przy zgaszonym silniku.") {
                     if (i == 0) operation("Kasowanie kodów OBD") { v ->
-                        if (v.session.bus != Bus.HS) throw NoResponse("przełącz na HS-CAN")
                         io { v.clearObd() }
                         cleared("Sterownik potwierdził skasowanie.")
                     } else operation("Kasowanie kodów") { v ->
@@ -424,7 +434,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun readFreezeFrame() = operation("Stop-klatka") { v ->
-        requireHs(v)
         val f = io { v.freezeFrame() }
         info("Stop-klatka", if (f == null) "Sterownik nie ma zapisanej stop-klatki."
             else "Zapisana przez kod ${f.first}\n\n" +
@@ -448,7 +457,7 @@ class MainActivity : AppCompatActivity() {
         if (hex.length % 2 != 0 || hex.length > 14 || !hex.all { it in "0123456789ABCDEF" })
             return toast("Podaj 1–7 bajtów w hex, np. 22 F1 90")
         val req = hex.chunked(2).map { it.toInt(16) }.toIntArray()
-        val send = { operation("Konsola") { v -> io { v.session.request(tx, req) } } }
+        val send = { operation("Konsola") { v -> io { v.raw(tx, req) } } }
         if (Vehicle.isReadOnly(req)) send()
         else confirm("To nie jest zwykły odczyt",
             "${req.hex()} → %03X\n\nŻądanie może zmienić stan modułu lub uruchomić podzespół auta. Wysłać?".format(tx)) { send() }
@@ -466,13 +475,16 @@ class MainActivity : AppCompatActivity() {
     // ------------------------------------------------------------ menu i okna
 
     private fun showMenu() {
-        val actions = listOf<Pair<String, () -> Unit>>(
-            "Odczytaj VIN" to { operation("Odczyt VIN") { v -> requireHs(v); info("VIN", io { v.vin() }) } },
+        val auto = car?.session?.autoSwitch == true
+        val actions = listOfNotNull<Pair<String, () -> Unit>>(
+            "Odczytaj VIN" to { operation("Odczyt VIN") { v -> info("VIN", io { v.vin() }) } },
             "Testy gotowości" to { readReadiness() },
             "Napięcie akumulatora" to {
                 operation("Napięcie") { v -> info("Napięcie na złączu OBD", io { v.session.rawAt("ATRV") }.joinToString(" ")) }
             },
-            (if (car?.session?.bus == Bus.MS) "Wróć na HS-CAN" else "Przełącz na MS-CAN") to { switchBus() },
+            // OBDLink wybiera magistralę sam, więc ręczny przełącznik byłby zbędny.
+            if (auto) null else
+                (if (car?.session?.bus == Bus.MS) "Wróć na HS-CAN" else "Przełącz na MS-CAN") to { switchBus() },
             "Udostępnij raport" to { share(report()) },
             "O aplikacji" to { about() }
         )
@@ -482,12 +494,9 @@ class MainActivity : AppCompatActivity() {
         }.show()
     }
 
-    private fun requireHs(v: Vehicle) {
-        if (v.session.bus != Bus.HS) throw NoResponse("ta funkcja działa tylko na HS-CAN")
-    }
+    private fun hsReady(v: Vehicle) = v.session.autoSwitch || v.session.bus == Bus.HS
 
     private fun readReadiness() = operation("Testy gotowości") { v ->
-        requireHs(v)
         val r = io { v.readiness() }
         info("Testy gotowości", "Kontrolka MIL: ${if (r.mil) "włączona" else "wyłączona"}\nLiczba kodów: ${r.count}\n\n" +
             r.monitors.joinToString("\n") { (n, done) -> "${if (done) "✓" else "…"} $n: ${if (done) "zakończony" else "niezakończony"}" })
@@ -497,16 +506,14 @@ class MainActivity : AppCompatActivity() {
         val v = car ?: return toast("Najpierw połącz się z adapterem")
         val to = if (v.session.bus == Bus.HS) Bus.MS else Bus.HS
         confirm("Przełączyć na $to-CAN?",
-            (if (v.session.autoSwitch) "Adapter przełączy się sam. "
-            else "NAJPIERW ustaw przełącznik adaptera na $to, potem potwierdź. " +
+            "NAJPIERW ustaw przełącznik adaptera na $to, potem potwierdź. " +
                 "Zwykły ELM327 bez przełącznika HS/MS nie ma połączenia z MS-CAN.\n\n" +
-                "Przed każdym nowym połączeniem ustaw przełącznik z powrotem na HS. ") +
+                "Przed każdym nowym połączeniem ustaw przełącznik z powrotem na HS." +
                 "\n\nAplikacja najpierw posłucha magistrali. Rób to na postoju, z włączonym zapłonem i zgaszonym silnikiem.") {
             operation("Zmiana magistrali") {
                 try {
                     io { v.session.selectBus(to) }
                 } catch (e: BusError) {
-                    if (v.session.autoSwitch) throw e
                     v.session.close()
                     showDisconnected()
                     info("Nie przełączono na $to-CAN",
@@ -523,7 +530,7 @@ class MainActivity : AppCompatActivity() {
         append("${getString(R.string.app_name)} ${BuildConfig.VERSION_NAME}\n")
         append(DateFormat.getDateTimeInstance().format(Date())).append("\n")
         append("Adapter: ${car?.session?.name ?: "brak"} ${car?.session?.version.orEmpty()}\n\nMODUŁY\n")
-        car?.found.orEmpty().forEach { append("${it.name} %03X\n${idents[it.tx].orEmpty()}\n".format(it.tx)) }
+        car?.found.orEmpty().forEach { append("${it.name} ${it.bus} %03X\n".format(it.tx)).append(idents[it].orEmpty()).append("\n") }
         append("\nKODY BŁĘDÓW\n")
         append(if (dtcRead) ui.tvDtcHint.text.toString() + "\n" else "nie odczytano\n")
         dtcs.forEach { append("${it.source} ${it.code} ${it.state.label}: ${it.description}\n") }

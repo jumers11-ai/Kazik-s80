@@ -24,7 +24,8 @@ wersji trzeba odinstalować poprzednią.
 - **Kody:** zapisane i oczekujące kody OBD, kody modułów (UDS), stop-klatka, kasowanie.
 - **Konsola:** własne żądania UDS/OBD i komendy AT. Wszystko poza odczytem wymaga potwierdzenia.
 - **Menu:** VIN, testy gotowości, napięcie, MS-CAN, udostępnianie raportu.
-- **Tryb demo:** symulowane auto, bez adaptera.
+- **Symulacja (bez auta i adaptera):** na liście adapterów są trzy warianty: OBDLink MX+,
+  ELM327 z przełącznikiem HS/MS i zwykły ELM327.
 
 ## Czego nie ma
 
@@ -45,10 +46,11 @@ od społeczności i mają oznaczenie „ADRES NIEPEWNY”. Zacznij od odczytów,
 Te moduły są na osobnej magistrali (piny 3 i 11, 125 kbit/s). Zwykły ELM327 ma podłączone
 tylko piny 6 i 14, więc żadna aplikacja ich przez niego nie odczyta. Potrzebny jest:
 
-- **OBDLink MX+** (Bluetooth): przełącza się sam, albo
+- **OBDLink MX+** (Bluetooth): aplikacja sama wybiera magistralę dla każdego modułu, albo
 - **ELM327 z przełącznikiem HS/MS** i klasycznym Bluetooth: przełączasz ręcznie.
 
-W aplikacji: włącz zapłon, połącz się, **⋮ → Przełącz na MS-CAN**, potem **Moduły → Skanuj**.
+Z OBDLink MX+ wystarczy **Moduły → Skanuj**. Z ręcznym przełącznikiem najpierw wybierz
+**⋮ → Przełącz na MS-CAN**.
 Aplikacja najpierw tylko nasłuchuje. Jeśli nie usłyszy poprawnego ruchu, niczego nie nada.
 
 ## Licencje

@@ -3,11 +3,18 @@ package com.kazik.diagvolvo.elm
 import kotlin.math.sin
 
 /**
- * Tryb demo: udaje ELM327 podłączony do auta P3. Wartości i kody są zmyślone.
+ * Symulacja adaptera podłączonego do auta P3. Wartości i kody są zmyślone.
  * Zestaw modułów wzorowany na symulatorze OpenVolvoDiag (MIT).
  */
-class SimulatorLink(private val delayMs: Long = 15) : ElmLink {
-    override val name = "Tryb demo"
+class SimulatorLink(private val kind: Kind = Kind.OBDLINK, private val delayMs: Long = 15) : ElmLink {
+
+    enum class Kind(val label: String) {
+        OBDLINK("Symulacja: OBDLink MX+ (auto MS-CAN)"),
+        SWITCHED("Symulacja: ELM327 z przełącznikiem HS/MS"),
+        PLAIN("Symulacja: zwykły ELM327")
+    }
+
+    override val name = "Symulacja"
 
     private class Mod(val part: String, val bus: Bus, val dtcs: MutableList<IntArray>)
 
@@ -18,14 +25,19 @@ class SimulatorLink(private val delayMs: Long = 15) : ElmLink {
         0x726 to Mod("31343210 AB", Bus.HS, mutableListOf(intArrayOf(0xC1, 0x55, 0x00, 0x08))),
         0x720 to Mod("31296712", Bus.HS, mutableListOf()),
         0x7B5 to Mod("31400555", Bus.HS, mutableListOf()), // widoczny tylko w pełnym skanie
-        0x733 to Mod("31320987", Bus.MS, mutableListOf(intArrayOf(0x9A, 0x10, 0x11, 0x08)))
+        0x733 to Mod("31320987", Bus.MS, mutableListOf(intArrayOf(0x9A, 0x10, 0x11, 0x08))),
+        0x740 to Mod("31252525", Bus.MS, mutableListOf(intArrayOf(0x91, 0x23, 0x13, 0x09))),
+        0x741 to Mod("31252526", Bus.MS, mutableListOf()),
+        0x7A0 to Mod("31310177", Bus.MS, mutableListOf(intArrayOf(0xC1, 0x40, 0x00, 0x08)))
     )
     private var header = 0x7DF
     private var bus = Bus.HS
     private val t0 = System.currentTimeMillis()
 
     override fun monitor(durationMs: Long): List<String> =
-        List(5) { "%03X 00 00 00 00 00 00 00 00".format(0x100 + it) }
+        // Zwykły ELM327 siedzi na pinach HS, więc przy prędkości MS słyszy same błędy.
+        if (kind == Kind.PLAIN && bus == Bus.MS) List(5) { "%03X 00 00 <RX ERROR".format(0x100 + it) }
+        else List(5) { "%03X 00 00 00 00 00 00 00 00".format(0x100 + it) }
 
     override fun close() {}
 
@@ -34,14 +46,23 @@ class SimulatorLink(private val delayMs: Long = 15) : ElmLink {
         val c = cmd.uppercase().replace(" ", "")
         if (c == "ATZ") return listOf("ELM327 v1.5 (demo)")
         if (c == "ATRV") return listOf("14.1V")
-        if (c.startsWith("ST")) return listOf("?")
+        if (c.startsWith("ST")) {
+            if (kind != Kind.OBDLINK) return listOf("?")
+            when (c) {
+                "STI" -> return listOf("STN2255 v5.10.3")
+                "STP33" -> bus = Bus.HS
+                "STP53" -> bus = Bus.MS
+                else -> return listOf("?")
+            }
+            return listOf("OK")
+        }
         if (c.startsWith("AT")) {
             if (c.startsWith("ATSH")) header = c.drop(4).toInt(16)
             if (c == "ATSP6") bus = Bus.HS
             if (c == "ATSPB") bus = Bus.MS
             return listOf("OK")
         }
-        val m = mods[header]?.takeIf { it.bus == bus } ?: return listOf("NO DATA")
+        val m = mods[header]?.takeIf { it.bus == bus && (bus == Bus.HS || kind != Kind.PLAIN) } ?: return listOf("NO DATA")
         val r = answer(m, c.chunked(2).map { it.toInt(16) }) ?: return listOf("NO DATA")
         return frames(header + 8, r)
     }

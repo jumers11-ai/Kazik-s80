@@ -6,7 +6,10 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ProtocolTest {
-    private fun car() = Vehicle(DiagSession(SimulatorLink(0)).apply { open() })
+    private fun car(kind: SimulatorLink.Kind = SimulatorLink.Kind.OBDLINK) =
+        Vehicle(DiagSession(SimulatorLink(kind, 0)).apply { open() })
+    private fun ecu(tx: Int) = Vehicle.MODULES.first { it.tx == tx }
+    private fun Vehicle.scan(full: Boolean = false) = scanList(full).filter { ping(it) }.map { it.name }
 
     /** Adapter z zapisanymi odpowiedziami. */
     private class Script(private val answers: Map<String, List<String>>) : ElmLink {
@@ -101,7 +104,7 @@ class ProtocolTest {
 
     @Test fun pendingThenAnswer() {
         val v = scripted("14FFFFFF" to listOf("7E8 03 7F 14 78", "7E8 01 54"))
-        v.clearModule(v.moduleFor(0x7E0))
+        v.clearModule(ecu(0x7E0))
     }
 
     @Test fun adapterErrorIsReported() {
@@ -135,18 +138,41 @@ class ProtocolTest {
         assertTrue(r.mil)
         assertEquals(false, r.monitors.toMap()["Filtr cząstek (DPF)"])
 
-        assertEquals(listOf("ECM", "TCM", "CEM", "DIM"),
-            v.knownModules().filter { v.ping(it.tx) }.map { it.name })
-        assertTrue(v.probeAddresses().filter { v.ping(it) }.contains(0x7B5))
+        val all = listOf("ECM", "TCM", "CEM", "DIM", "CCM", "DDM", "PDM", "ICM")
+        assertEquals(all, v.scan())
+        assertEquals((all + "7B5").toSet(), v.scan(full = true).toSet())
 
-        val cem = v.moduleFor(0x726)
+        val cem = ecu(0x726)
         assertEquals("31343210 AB", v.identify(cem).toMap()["Numer części"])
         assertEquals("U0155-00", v.moduleDtcs(cem).single().code)
         v.clearModule(cem)
         assertTrue(v.moduleDtcs(cem).isEmpty())
+    }
 
+    @Test fun obdLinkPicksBusPerModule() {
+        val v = car()
+        assertEquals("B1A10-11", v.moduleDtcs(ecu(0x733)).single().code)
+        assertEquals(Bus.MS, v.session.bus)
+        assertNotNull(v.live(ObdPid.RPM)) // samo wraca na HS
+        assertEquals(Bus.HS, v.session.bus)
+        v.raw(0x740, intArrayOf(0x22, 0xF1, 0x90))
+        assertEquals(Bus.MS, v.session.bus)
+        assertEquals(17, v.vin().length)
+    }
+
+    @Test fun switchedElmNeedsManualChange() {
+        val v = car(SimulatorLink.Kind.SWITCHED)
+        assertEquals(listOf("ECM", "TCM", "CEM", "DIM"), v.scan())
+        assertThrows(NoResponse::class.java) { v.moduleDtcs(ecu(0x733)) }
         v.session.selectBus(Bus.MS)
-        assertEquals(listOf("CCM"), v.knownModules().filter { v.ping(it.tx) }.map { it.name })
+        assertEquals(listOf("CCM", "DDM", "PDM", "ICM"), v.scan())
+        assertThrows(NoResponse::class.java) { v.vin() }
+    }
+
+    @Test fun plainElmCannotReachMs() {
+        val v = car(SimulatorLink.Kind.PLAIN)
+        assertEquals(listOf("ECM", "TCM", "CEM", "DIM"), v.scan())
+        assertThrows(BusError::class.java) { v.session.selectBus(Bus.MS) }
     }
 
     @Test fun onlyReadsSkipConfirmation() {

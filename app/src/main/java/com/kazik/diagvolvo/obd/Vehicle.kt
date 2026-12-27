@@ -23,7 +23,7 @@ class Vehicle(val session: DiagSession) {
     fun supportedPids(): Set<Int> {
         val out = mutableSetOf<Int>()
         for (base in 0x00..0xC0 step 0x20) {
-            val r = session.request(ECM, intArrayOf(0x01, base))
+            val r = ecm(intArrayOf(0x01, base))
             if (r.size < 6) break
             for (i in 0 until 32) if (r[2 + i / 8] shr (7 - i % 8) and 1 == 1) out += base + i + 1
             if (r[5] and 1 == 0) break
@@ -32,17 +32,17 @@ class Vehicle(val session: DiagSession) {
     }
 
     fun live(p: ObdPid): Double? {
-        val r = session.request(ECM, intArrayOf(0x01, p.pid))
+        val r = ecm(intArrayOf(0x01, p.pid))
         return p.decode(r.drop(2).toIntArray())
     }
 
     fun vin(): String {
-        val r = session.request(ECM, intArrayOf(0x09, 0x02))
+        val r = ecm(intArrayOf(0x09, 0x02))
         return r.drop(3).filter { it in 0x21..0x7E }.map { it.toChar() }.joinToString("")
     }
 
     fun readiness(): Readiness {
-        val r = session.request(ECM, intArrayOf(0x01, 0x01))
+        val r = ecm(intArrayOf(0x01, 0x01))
         if (r.size < 6) throw NoResponse("niepełna odpowiedź")
         val (a, b, c, d) = r.drop(2)
         val m = mutableListOf<Pair<String, Boolean>>()
@@ -59,21 +59,21 @@ class Vehicle(val session: DiagSession) {
 
     private fun obdList(mode: Int, state: DtcState): List<Dtc> {
         // Na CAN drugi bajt to liczba kodów, dopiero po nim idą pary bajtów.
-        val r = session.request(ECM, intArrayOf(mode))
+        val r = ecm(intArrayOf(mode))
         if (r.size < 2) return emptyList()
         return r.drop(2).chunked(2).filter { it.size == 2 }.take(r[1])
             .map { Dtc("OBD", saeCode(it[0], it[1]), state) }
     }
 
-    fun clearObd() { session.request(ECM, intArrayOf(0x04)) }
+    fun clearObd() { ecm(intArrayOf(0x04)) }
 
     /** Kod, który wywołał zapis stop-klatki, i wartości z tej chwili. Null, gdy brak zapisu. */
     fun freezeFrame(): Pair<String, List<Pair<ObdPid, Double>>>? {
-        val r = session.request(ECM, intArrayOf(0x02, 0x02, 0x00))
+        val r = ecm(intArrayOf(0x02, 0x02, 0x00))
         if (r.size < 5 || (r[3] == 0 && r[4] == 0)) return null
         val values = ObdPid.values().mapNotNull { p ->
             try {
-                val v = session.request(ECM, intArrayOf(0x02, p.pid, 0x00))
+                val v = ecm(intArrayOf(0x02, p.pid, 0x00))
                 p.decode(v.drop(3).toIntArray())?.let { p to it }
             } catch (e: NegativeResponse) { null } catch (e: NoResponse) { null }
         }
@@ -82,21 +82,54 @@ class Vehicle(val session: DiagSession) {
 
     // ------------------------------------------------------------------- UDS
 
-    fun ping(tx: Int): Boolean = answers(tx, intArrayOf(0x3E, 0x00)) ||
-        answers(tx, intArrayOf(0x22, 0xF1, 0x90)) // część modułów reaguje tylko na odczyt
+    fun ping(m: EcuModule): Boolean = answers(m, intArrayOf(0x3E, 0x00)) ||
+        answers(m, intArrayOf(0x22, 0xF1, 0x90)) // część modułów reaguje tylko na odczyt
 
-    private fun answers(tx: Int, req: IntArray): Boolean = try {
-        session.request(tx, req); true
-    } catch (e: NegativeResponse) { true } catch (e: NoResponse) { false }
+    private fun answers(m: EcuModule, req: IntArray): Boolean {
+        use(m.bus)
+        return try {
+            uds(m, req); true
+        } catch (e: NegativeResponse) { true } catch (e: NoResponse) { false }
+    }
 
-    fun knownModules(): List<EcuModule> = MODULES.filter { it.bus == session.bus }
+    /**
+     * Moduły do sprawdzenia: na obu magistralach, gdy adapter przełącza się sam, inaczej
+     * tylko na bieżącej. Pełny skan pomija rozgłoszeniowe 7DF i odpowiedzi OBD 7E8-7EF.
+     */
+    fun scanList(full: Boolean): List<EcuModule> {
+        val buses = if (session.autoSwitch) listOf(Bus.HS, Bus.MS) else listOf(session.bus)
+        return buses.flatMap { bus ->
+            val known = MODULES.filter { it.bus == bus }
+            val rest = if (!full) emptyList() else (0x700..0x7F7)
+                .filter { a -> a != 0x7DF && a !in 0x7E8..0x7EF && known.none { it.tx == a } }
+                .map { EcuModule("%03X".format(it), "Nieznany moduł", it, bus) }
+            known + rest
+        }
+    }
 
-    /** Adresy pełnego skanu bez rozgłoszeniowego 7DF i odpowiedzi OBD 7E8-7EF. */
-    fun probeAddresses(): List<Int> =
-        (0x700..0x7F7).filter { it != 0x7DF && it !in 0x7E8..0x7EF }
+    /** Żądanie z konsoli; magistralę wybiera według znanego adresu modułu. */
+    fun raw(tx: Int, req: IntArray): IntArray {
+        if (session.autoSwitch)
+            use((found + MODULES).firstOrNull { it.tx == tx }?.bus ?: Bus.HS)
+        return session.request(tx, req)
+    }
 
-    fun moduleFor(tx: Int): EcuModule = knownModules().firstOrNull { it.tx == tx }
-        ?: EcuModule("%03X".format(tx), "Nieznany moduł", tx, session.bus)
+    /** Ustawia magistralę: sam, jeśli adapter to potrafi, inaczej prosi o ręczną zmianę. */
+    private fun use(bus: Bus) {
+        if (session.bus == bus) return
+        if (!session.autoSwitch) throw NoResponse("wymaga $bus-CAN - przełącz magistralę w menu ⋮")
+        session.selectBus(bus)
+    }
+
+    private fun ecm(req: IntArray): IntArray {
+        use(Bus.HS)
+        return session.request(ECM, req)
+    }
+
+    private fun uds(m: EcuModule, req: IntArray): IntArray {
+        use(m.bus)
+        return session.request(m.tx, req)
+    }
 
     fun identify(m: EcuModule): List<Pair<String, String>> = IDENT.mapNotNull { (did, label) ->
         try { label to asText(readDid(m, did)) }
@@ -104,10 +137,10 @@ class Vehicle(val session: DiagSession) {
     }
 
     fun readDid(m: EcuModule, did: Int): IntArray =
-        session.request(m.tx, intArrayOf(0x22, did shr 8, did and 0xFF)).drop(3).toIntArray()
+        uds(m, intArrayOf(0x22, did shr 8, did and 0xFF)).drop(3).toIntArray()
 
     fun moduleDtcs(m: EcuModule): List<Dtc> {
-        val r = session.request(m.tx, intArrayOf(0x19, 0x02, 0xFF))
+        val r = uds(m, intArrayOf(0x19, 0x02, 0xFF))
         return r.drop(3).chunked(4).filter { it.size == 4 }.map { (b1, b2, ftb, st) ->
             val state = when {
                 st and 0x01 != 0 -> DtcState.ACTIVE
@@ -119,7 +152,7 @@ class Vehicle(val session: DiagSession) {
         }
     }
 
-    fun clearModule(m: EcuModule) { session.request(m.tx, intArrayOf(0x14, 0xFF, 0xFF, 0xFF)) }
+    fun clearModule(m: EcuModule) { uds(m, intArrayOf(0x14, 0xFF, 0xFF, 0xFF)) }
 
     companion object {
         const val ECM = 0x7E0
