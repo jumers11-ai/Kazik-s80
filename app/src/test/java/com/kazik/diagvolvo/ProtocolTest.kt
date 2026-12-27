@@ -1,0 +1,104 @@
+package com.kazik.diagvolvo
+
+import com.kazik.diagvolvo.elm.*
+import com.kazik.diagvolvo.obd.*
+import org.junit.Assert.*
+import org.junit.Test
+
+class ProtocolTest {
+    private fun car() = Vehicle(DiagSession(SimulatorLink(0)).apply { open() })
+
+    /** Adapter z zapisanymi odpowiedziami. */
+    private class Script(private val answers: Map<String, List<String>>) : ElmLink {
+        override val name = "test"
+        override fun command(cmd: String, timeoutMs: Long) =
+            if (cmd.startsWith("AT")) listOf("OK") else answers[cmd] ?: listOf("NO DATA")
+        override fun close() {}
+    }
+    private fun scripted(vararg a: Pair<String, List<String>>) =
+        Vehicle(DiagSession(Script(mapOf(*a))).apply { open() })
+
+    @Test fun multiFrameVin() {
+        val v = scripted("0902" to listOf(
+            "7E8 10 14 49 02 01 59 56 31", "7E8 21 41 53 37 31 38 38 38",
+            "7E8 22 31 30 35 36 37 38 39"))
+        assertEquals("YV1AS718881056789", v.vin())
+    }
+
+    @Test fun lostFrameIsNotReturnedAsData() {
+        assertTrue(ElmFrames.messages(listOf(
+            "7E8 10 14 49 02 01 59 56 31", "7E8 22 31 30 35 36 37 38 39"), 0x7E8).isEmpty())
+    }
+
+    @Test fun dtcCountByteIsNotPartOfCode() {
+        val v = scripted("03" to listOf("SEARCHING...", "7E8 06 43 02 02 99 24 63"),
+            "07" to listOf("7E8 02 47 00"))
+        assertEquals(listOf("P0299", "P2463"), v.obdDtcs().map { it.code })
+    }
+
+    @Test fun linesWithoutSpacesAndOtherEcus() {
+        val v = scripted("010C" to listOf("7E904410C0000", "7E804410C1AF8"))
+        assertEquals(1726.0, v.live(ObdPid.RPM)!!, 0.001)
+    }
+
+    @Test fun staleAnswerIsIgnored() {
+        val v = scripted("010C" to listOf("7E8 03 41 0D 32 AA AA AA AA"))
+        assertThrows(NoResponse::class.java) { v.live(ObdPid.RPM) }
+    }
+
+    @Test fun pendingThenAnswer() {
+        val v = scripted("14FFFFFF" to listOf("7E8 03 7F 14 78", "7E8 01 54"))
+        v.clearModule(v.moduleFor(0x7E0))
+    }
+
+    @Test fun adapterErrorIsReported() {
+        val v = scripted("0100" to listOf("CAN ERROR"))
+        assertThrows(BusError::class.java) { v.supportedPids() }
+    }
+
+    @Test fun saeCodes() {
+        assertEquals("U0155", saeCode(0xC1, 0x55))
+        assertEquals("P0A0F", saeCode(0x0A, 0x0F))
+    }
+
+    @Test fun formulas() {
+        assertEquals(-40.0, ObdPid.COOLANT.decode(intArrayOf(0))!!, 0.0)
+        assertEquals(14.1, ObdPid.VOLTAGE.decode(intArrayOf(0x37, 0x14))!!, 0.001)
+        assertEquals(1600.0, ObdPid.RAIL.decode(intArrayOf(0x3E, 0x80))!!, 0.001)
+        assertNull(ObdPid.DPF_DP.decode(intArrayOf(0, 1, 2)))
+        assertNull(ObdPid.RPM.decode(intArrayOf(1)))
+        assertEquals(ObdPid.values().size, ObdPid.values().map { it.pid }.toSet().size)
+    }
+
+    @Test fun simulatorEndToEnd() {
+        val v = car()
+        val sup = v.supportedPids()
+        assertTrue(sup.containsAll(listOf(0x0C, 0x23, 0x5C)))
+        ObdPid.values().filter { it.pid in sup }.forEach { assertNotNull(it.name, v.live(it)) }
+        assertEquals(17, v.vin().length)
+        assertEquals("P0299", v.freezeFrame()!!.first)
+
+        val r = v.readiness()
+        assertTrue(r.mil)
+        assertEquals(false, r.monitors.toMap()["Filtr cząstek (DPF)"])
+
+        assertEquals(listOf("ECM", "TCM", "CEM", "DIM"),
+            v.knownModules().filter { v.ping(it.tx) }.map { it.name })
+        assertTrue(v.probeAddresses().filter { v.ping(it) }.contains(0x7B5))
+
+        val cem = v.moduleFor(0x726)
+        assertEquals("31343210 AB", v.identify(cem).toMap()["Numer części"])
+        assertEquals("U0155-00", v.moduleDtcs(cem).single().code)
+        v.clearModule(cem)
+        assertTrue(v.moduleDtcs(cem).isEmpty())
+
+        v.session.selectBus(Bus.MS)
+        assertEquals(listOf("CCM"), v.knownModules().filter { v.ping(it.tx) }.map { it.name })
+    }
+
+    @Test fun onlyReadsSkipConfirmation() {
+        assertTrue(Vehicle.isReadOnly(intArrayOf(0x22, 0xF1, 0x90)))
+        for (sid in listOf(0x04, 0x10, 0x11, 0x14, 0x27, 0x2E, 0x2F, 0x31))
+            assertFalse(Vehicle.isReadOnly(intArrayOf(sid)))
+    }
+}

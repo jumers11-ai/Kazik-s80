@@ -1,0 +1,574 @@
+package com.kazik.diagvolvo.ui
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothManager
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.text.InputType
+import android.view.View
+import android.widget.ArrayAdapter
+import android.widget.EditText
+import android.widget.PopupMenu
+import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.app.AppCompatActivity
+import androidx.lifecycle.lifecycleScope
+import androidx.recyclerview.widget.GridLayoutManager
+import androidx.recyclerview.widget.LinearLayoutManager
+import com.kazik.diagvolvo.BuildConfig
+import com.kazik.diagvolvo.R
+import com.kazik.diagvolvo.databinding.ActivityMainBinding
+import com.kazik.diagvolvo.elm.*
+import com.kazik.diagvolvo.obd.*
+import kotlinx.coroutines.*
+import java.io.IOException
+import java.text.DateFormat
+import java.util.Date
+
+class MainActivity : AppCompatActivity() {
+
+    private lateinit var ui: ActivityMainBinding
+    private val liveAdapter = LiveAdapter()
+    private val moduleAdapter = CardAdapter()
+    private val dtcAdapter = CardAdapter()
+
+    private var devices: List<BluetoothDevice> = emptyList()
+    private var car: Vehicle? = null
+    private var livePids: List<ObdPid> = emptyList()
+    private var tab = 0
+
+    private var pollJob: Job? = null
+    private var opJob: Job? = null
+
+    private val idents = mutableMapOf<Int, String>()
+    private var dtcs: List<Dtc> = emptyList()
+    private var dtcNotes: List<String> = emptyList()
+    private var dtcRead = false
+    private val console = ArrayDeque<String>()
+
+    private val askPermission =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { refreshDevices() }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        ui = ActivityMainBinding.inflate(layoutInflater)
+        setContentView(ui.root)
+
+        ui.rvLive.layoutManager = GridLayoutManager(this, 2)
+        ui.rvLive.itemAnimator = null // bez migotania przy ciągłym odświeżaniu
+        ui.rvLive.adapter = liveAdapter
+        ui.rvModules.layoutManager = LinearLayoutManager(this)
+        ui.rvModules.adapter = moduleAdapter
+        ui.rvDtc.layoutManager = LinearLayoutManager(this)
+        ui.rvDtc.adapter = dtcAdapter
+
+        tabs().forEachIndexed { i, b -> b.setOnClickListener { showTab(i) } }
+        ui.btnRefresh.setOnClickListener { checkPermission() }
+        ui.btnConnect.setOnClickListener { if (car == null) connect() else disconnect() }
+        ui.btnMenu.setOnClickListener { showMenu() }
+        ui.btnScan.setOnClickListener { scan(full = false) }
+        ui.btnProbe.setOnClickListener { confirmProbe() }
+        ui.btnReadDtc.setOnClickListener { readDtcs() }
+        ui.btnClearDtc.setOnClickListener { chooseClear() }
+        ui.btnFreeze.setOnClickListener { readFreezeFrame() }
+        ui.btnSend.setOnClickListener { sendConsole() }
+        ui.btnCancel.setOnClickListener { opJob?.cancel() }
+
+        showDisconnected()
+        showTab(0)
+        checkPermission()
+    }
+
+    override fun onDestroy() {
+        car?.session?.close()
+        super.onDestroy()
+    }
+
+    // --------------------------------------------------- adaptery i połączenie
+
+    private fun checkPermission() {
+        val p = Manifest.permission.BLUETOOTH_CONNECT
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            checkSelfPermission(p) != PackageManager.PERMISSION_GRANTED) askPermission.launch(p)
+        else refreshDevices()
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun refreshDevices() {
+        val bt = getSystemService(BluetoothManager::class.java)?.adapter
+        devices = try {
+            if (bt?.isEnabled == true) bt.bondedDevices.toList() else emptyList()
+        } catch (e: SecurityException) { emptyList() }
+        // Adaptery OBD na początek listy.
+        devices = devices.sortedByDescending { d ->
+            listOf("OBD", "ELM", "VLINK", "VGATE", "KONNWEI").any { d.name.orEmpty().contains(it, true) }
+        }
+        val names = devices.map { it.name ?: it.address } + "Tryb demo (bez auta)"
+        ui.spinnerDevices.adapter =
+            ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, names)
+        if (devices.isEmpty()) toast("Włącz Bluetooth i sparuj ELM327 w ustawieniach telefonu")
+    }
+
+    private fun connect() {
+        val device = devices.getOrNull(ui.spinnerDevices.selectedItemPosition)
+        ui.btnConnect.isEnabled = false
+        ui.btnConnect.text = "Łączę…"
+        lifecycleScope.launch {
+            var link: ElmLink? = null
+            try {
+                val (v, pids) = withContext(Dispatchers.IO) {
+                    val l = if (device == null) SimulatorLink() else BluetoothLink(device)
+                    link = l
+                    val v = Vehicle(DiagSession(l, ::log).apply { open() })
+                    // Adapter bywa gotowy, gdy auto śpi - połączenie ma sens także bez odpowiedzi ECM.
+                    val pids = try { v.supportedPids() }
+                        catch (e: NoResponse) { null }
+                        catch (e: BusError) { null }
+                        catch (e: NegativeResponse) { emptySet() }
+                    v to pids
+                }
+                car = v
+                setLivePids(pids)
+                ui.btnConnect.text = "Rozłącz"
+                status(if (pids == null) "● Brak ECM" else "● ${v.session.name}",
+                    if (pids == null) Tone.WARN else Tone.OK)
+                if (pids == null) info("Sterownik silnika milczy",
+                    "Adapter działa, ale auto nie odpowiada. Włącz zapłon i połącz się ponownie.")
+                renderModules()
+                poll()
+            } catch (e: CancellationException) {
+                link?.close()
+                throw e
+            } catch (e: Exception) {
+                link?.close()
+                showDisconnected()
+                info("Nie udało się połączyć", e.message ?: e.toString())
+            } finally {
+                ui.btnConnect.isEnabled = true
+            }
+        }
+    }
+
+    private fun setLivePids(supported: Set<Int>?) {
+        livePids = ObdPid.values().filter { supported != null && it.pid in supported }
+        val items = livePids.map { LiveItem(it, it.label, it.unit, it.min, it.max) }.toMutableList()
+        if (ObdPid.MAP in livePids && ObdPid.BARO in livePids)
+            items.add(minOf(2, items.size), LiveItem(null, "Doładowanie (MAP − atm.)", "bar", -1.0, 2.0))
+        liveAdapter.submit(items)
+        ui.tvLiveEmpty.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
+    }
+
+    private fun disconnect() {
+        pollJob?.cancel()
+        opJob?.cancel()
+        car?.session?.close()
+        showDisconnected()
+    }
+
+    private fun showDisconnected() {
+        car = null
+        idents.clear()
+        dtcs = emptyList(); dtcNotes = emptyList(); dtcRead = false
+        setLivePids(null)
+        renderModules()
+        renderDtcs()
+        ui.btnConnect.text = "Połącz"
+        status("● Rozłączono", Tone.BAD)
+    }
+
+    private fun status(text: String, tone: Tone) {
+        ui.tvStatus.text = text
+        ui.tvStatus.setBackgroundResource(tone.bg)
+        ui.tvStatus.setTextColor(getColor(tone.fg))
+    }
+
+    // ---------------------------------------------------- współdzielenie łącza
+
+    /** Dane live są czytane tylko na widocznej zakładce i nigdy równolegle z inną operacją. */
+    private fun poll() {
+        pollJob?.cancel()
+        val v = car ?: return
+        if (tab != 0 || livePids.isEmpty() || v.session.bus != Bus.HS || opJob?.isActive == true) return
+        pollJob = lifecycleScope.launch {
+            try {
+                while (isActive) {
+                    var map: Double? = null
+                    var baro: Double? = null
+                    for (p in livePids) {
+                        val value = withContext(Dispatchers.IO) {
+                            try { v.live(p) }
+                            catch (e: NoResponse) { null }
+                            catch (e: NegativeResponse) { null }
+                            catch (e: BusError) { null }
+                        }
+                        liveAdapter.update(p, value)
+                        if (p == ObdPid.MAP) map = value
+                        if (p == ObdPid.BARO) baro = value
+                    }
+                    val m = map; val b = baro
+                    liveAdapter.update(null, if (m != null && b != null) (m - b) / 100 else null)
+                    delay(50)
+                }
+            } catch (e: IOException) {
+                lost(v, e)
+            }
+        }
+    }
+
+    /** Wykonuje operację na wyłączność; odczyt live wraca po jej zakończeniu. */
+    private fun operation(title: String, block: suspend CoroutineScope.(Vehicle) -> Unit) {
+        val v = car ?: return toast("Najpierw połącz się z adapterem")
+        if (opJob?.isActive == true) return toast("Poczekaj na koniec bieżącej operacji")
+        opJob = lifecycleScope.launch {
+            pollJob?.cancelAndJoin()
+            progress(title)
+            ui.progressBar.visibility = View.VISIBLE
+            try {
+                block(v)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: IOException) {
+                lost(v, e)
+            } catch (e: Exception) {
+                info(title, "Nie powiodło się: ${e.message}")
+            } finally {
+                ui.progressBar.visibility = View.GONE
+            }
+        }.also { job ->
+            job.invokeOnCompletion { runOnUiThread { if (!isDestroyed && car === v) poll() } }
+        }
+    }
+
+    private suspend fun <T> io(block: () -> T): T = withContext(Dispatchers.IO) { block() }
+
+    private fun progress(text: String) { ui.tvProgress.text = text }
+
+    private fun lost(v: Vehicle, e: IOException) {
+        if (car !== v) return
+        v.session.close()
+        showDisconnected()
+        info("Utracono połączenie", e.message ?: "Adapter przestał odpowiadać")
+    }
+
+    // ----------------------------------------------------------------- moduły
+
+    private fun scan(full: Boolean) = operation("Skanowanie modułów") { v ->
+        v.found.clear()
+        idents.clear()
+        renderModules()
+        val known = v.knownModules()
+        val rest = if (full) v.probeAddresses().filter { a -> known.none { it.tx == a } } else emptyList()
+        val all = known.map { it.tx } + rest
+        try {
+            all.forEachIndexed { i, tx ->
+                ensureActive()
+                val m = v.moduleFor(tx)
+                progress("${i + 1}/${all.size}  ${m.name}")
+                if (io { v.ping(tx) }) {
+                    v.found += m
+                    idents[tx] = io { v.identify(m) }.joinToString("\n") { "${it.first}: ${it.second}" }
+                    renderModules()
+                }
+            }
+        } finally {
+            renderModules()
+        }
+        toast("Znaleziono modułów: ${v.found.size}")
+    }
+
+    private fun confirmProbe() = confirm("Pełny skan adresów",
+        "Aplikacja wyśle zapytania tylko do odczytu na około 240 adresów. Zajmie to kilka minut.\n\n" +
+            "Rób to na postoju, z włączonym zapłonem i zgaszonym silnikiem.") { scan(full = true) }
+
+    private fun renderModules() {
+        val v = car
+        val list = v?.found.orEmpty()
+        ui.tvModulesHint.text = when {
+            v == null -> "Połącz się z adapterem, aby przeskanować moduły."
+            list.isEmpty() -> "Magistrala ${v.session.bus}-CAN. Naciśnij „Skanuj”."
+            else -> "Magistrala ${v.session.bus}-CAN. Dotknij modułu, aby zobaczyć funkcje."
+        }
+        moduleAdapter.submit(list.map { m ->
+            CardItem("${m.name} · 0x%03X".format(m.tx),
+                listOf(m.title, idents[m.tx].orEmpty()).filter { it.isNotEmpty() }.joinToString("\n"),
+                if (m.verified) "OK" else "ADRES NIEPEWNY",
+                if (m.verified) Tone.OK else Tone.WARN) { moduleActions(m) }
+        })
+    }
+
+    private fun moduleActions(m: EcuModule) {
+        val names = arrayOf("Odczytaj kody błędów", "Skasuj kody błędów", "Odczytaj DID", "Przeszukaj zakres DID")
+        AlertDialog.Builder(this).setTitle("${m.name} – ${m.title}").setItems(names) { _, i ->
+            when (i) {
+                0 -> operation("Kody ${m.name}") { v ->
+                    val list = io { v.moduleDtcs(m) }
+                    info("Kody ${m.name}", if (list.isEmpty()) "Brak kodów błędów."
+                        else list.joinToString("\n\n") { "${it.code} · ${it.state.label}\n${it.description}" })
+                }
+                1 -> confirm("Skasować kody w ${m.name}?",
+                    "Zapisz je najpierw, jeśli mogą się przydać. Rób to na postoju, przy zgaszonym silniku.") {
+                    operation("Kasowanie ${m.name}") { v ->
+                        io { v.clearModule(m) }
+                        val left = io { v.moduleDtcs(m) }.size
+                        info("Kody ${m.name}", if (left == 0) "Skasowane." else "Pozostało kodów: $left. Usterka może być nadal obecna.")
+                    }
+                }
+                2 -> prompt("DID modułu ${m.name}", "np. F190") { t ->
+                    val did = t.toIntOrNull(16)
+                    if (did == null || did !in 0..0xFFFF) toast("Podaj liczbę szesnastkową 0000–FFFF")
+                    else operation("Odczyt DID") { v ->
+                        val raw = io { v.readDid(m, did) }
+                        info("DID %04X".format(did), "${raw.hex()}\n\n${Vehicle.asText(raw)}")
+                    }
+                }
+                3 -> prompt("Zakres DID ${m.name}", "np. F180-F19F") { t -> sweep(m, t) }
+            }
+        }.show()
+    }
+
+    private fun sweep(m: EcuModule, range: String) {
+        val p = range.split("-").map { it.trim().toIntOrNull(16) }
+        val from = p.getOrNull(0); val to = p.getOrNull(1)
+        if (p.size != 2 || from == null || to == null || from < 0 || to > 0xFFFF || from > to)
+            return toast("Podaj zakres, np. F180-F19F")
+        operation("Przeszukiwanie DID") { v ->
+            val out = StringBuilder()
+            try {
+                for (did in from..to) {
+                    ensureActive()
+                    progress("DID %04X / %04X".format(did, to))
+                    val raw = io {
+                        try { v.readDid(m, did) }
+                        catch (e: NegativeResponse) { null } catch (e: NoResponse) { null }
+                    } ?: continue
+                    out.append("%04X: %s\n".format(did, Vehicle.asText(raw)))
+                }
+            } finally {
+                if (car === v && !isFinishing)
+                    info("DID ${m.name}", out.toString().ifEmpty { "Nic nie odczytano." }, share = true)
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ kody błędów
+
+    private fun readDtcs() = operation("Odczyt kodów") { v ->
+        val list = mutableListOf<Dtc>()
+        val notes = mutableListOf<String>()
+        suspend fun part(name: String, read: () -> List<Dtc>) {
+            progress("Kody: $name")
+            try { list += io(read) }
+            catch (e: NegativeResponse) { notes += "$name: ${e.message}" }
+            catch (e: NoResponse) { notes += "$name: ${e.message}" }
+            catch (e: BusError) { notes += "$name: ${e.message}" }
+        }
+        if (v.session.bus == Bus.HS) part("OBD") { v.obdDtcs() }
+        for (m in v.found.toList()) { ensureActive(); part(m.name) { v.moduleDtcs(m) } }
+        if (v.found.isEmpty()) notes += "Odczytano tylko kody OBD silnika. Przeskanuj moduły, aby czytać całe auto."
+        dtcs = list; dtcNotes = notes; dtcRead = true
+        renderDtcs()
+    }
+
+    private fun renderDtcs() {
+        ui.tvDtcHint.text = when {
+            !dtcRead -> "Naciśnij „Odczytaj”."
+            // Brak odpowiedzi to nie to samo co brak usterek.
+            dtcs.isEmpty() && dtcNotes.isNotEmpty() -> "Nie znaleziono kodów w modułach, które odpowiedziały.\n" + dtcNotes.joinToString("\n")
+            dtcs.isEmpty() -> "Brak zapisanych kodów."
+            else -> (listOf("Liczba kodów: ${dtcs.size}") + dtcNotes).joinToString("\n")
+        }
+        dtcAdapter.submit(dtcs.map { d ->
+            CardItem("${d.source} · ${d.code}", d.description,
+                if (d.mil) "${d.state.label} · MIL" else d.state.label,
+                if (d.state == DtcState.ACTIVE || d.mil) Tone.BAD else Tone.WARN)
+        })
+    }
+
+    private fun chooseClear() {
+        AlertDialog.Builder(this).setTitle("Co skasować?")
+            .setItems(arrayOf("Kody OBD silnika (tryb 04)", "Kody we wszystkich znalezionych modułach")) { _, i ->
+                confirm("Skasować kody?",
+                    (if (i == 0) "Wyzeruje to też testy gotowości i stop-klatkę. " else "") +
+                        "Operacji nie można cofnąć. Rób to na postoju, przy zgaszonym silniku.") {
+                    if (i == 0) operation("Kasowanie kodów OBD") { v ->
+                        if (v.session.bus != Bus.HS) throw NoResponse("przełącz na HS-CAN")
+                        io { v.clearObd() }
+                        cleared("Sterownik potwierdził skasowanie.")
+                    } else operation("Kasowanie kodów") { v ->
+                        if (v.found.isEmpty()) throw NoResponse("najpierw przeskanuj moduły")
+                        val report = v.found.toList().map { m ->
+                            ensureActive()
+                            progress("Kasowanie: ${m.name}")
+                            m.name + ": " + io {
+                                try { v.clearModule(m); "skasowano" }
+                                catch (e: NegativeResponse) { e.message }
+                                catch (e: NoResponse) { e.message }
+                            }
+                        }
+                        cleared(report.joinToString("\n"))
+                    }
+                }
+            }.show()
+    }
+
+    private fun cleared(report: String) {
+        dtcs = emptyList(); dtcNotes = emptyList(); dtcRead = false
+        renderDtcs()
+        info("Kasowanie kodów", "$report\n\nOdczytaj kody ponownie, aby sprawdzić, czy nie wróciły.")
+    }
+
+    private fun readFreezeFrame() = operation("Stop-klatka") { v ->
+        requireHs(v)
+        val f = io { v.freezeFrame() }
+        info("Stop-klatka", if (f == null) "Sterownik nie ma zapisanej stop-klatki."
+            else "Zapisana przez kod ${f.first}\n\n" +
+                f.second.joinToString("\n") { (p, x) -> "${p.label}: ${formatValue(x)} ${p.unit}" })
+    }
+
+    // ---------------------------------------------------------------- konsola
+
+    private fun sendConsole() {
+        val text = ui.etCommand.text.toString().trim().uppercase()
+        if (text.isEmpty()) return
+        if (text.startsWith("AT")) {
+            confirm("Wysłać komendę AT?", "$text\n\nMoże zmienić ustawienia adaptera do następnego połączenia.") {
+                operation("Konsola") { v -> io { v.session.rawAt(text) } }
+            }
+            return
+        }
+        val tx = ui.etTarget.text.toString().trim().toIntOrNull(16)
+        val hex = text.replace(" ", "")
+        if (tx == null || tx !in 0..0x7F7) return toast("Adres modułu: 000–7F7")
+        if (hex.length % 2 != 0 || hex.length > 14 || !hex.all { it in "0123456789ABCDEF" })
+            return toast("Podaj 1–7 bajtów w hex, np. 22 F1 90")
+        val req = hex.chunked(2).map { it.toInt(16) }.toIntArray()
+        val send = { operation("Konsola") { v -> io { v.session.request(tx, req) } } }
+        if (Vehicle.isReadOnly(req)) send()
+        else confirm("To nie jest zwykły odczyt",
+            "${req.hex()} → %03X\n\nŻądanie może zmienić stan modułu lub uruchomić podzespół auta. Wysłać?".format(tx)) { send() }
+    }
+
+    private fun log(line: String) {
+        runOnUiThread {
+            if (isDestroyed) return@runOnUiThread
+            console.addFirst(line)
+            while (console.size > 300) console.removeLast()
+            if (tab == 3) ui.tvConsole.text = console.joinToString("\n")
+        }
+    }
+
+    // ------------------------------------------------------------ menu i okna
+
+    private fun showMenu() {
+        val actions = listOf<Pair<String, () -> Unit>>(
+            "Odczytaj VIN" to { operation("Odczyt VIN") { v -> requireHs(v); info("VIN", io { v.vin() }) } },
+            "Testy gotowości" to { readReadiness() },
+            "Napięcie akumulatora" to {
+                operation("Napięcie") { v -> info("Napięcie na złączu OBD", io { v.session.rawAt("ATRV") }.joinToString(" ")) }
+            },
+            (if (car?.session?.bus == Bus.MS) "Wróć na HS-CAN" else "Przełącz na MS-CAN") to { switchBus() },
+            "Udostępnij raport" to { share(report()) },
+            "O aplikacji" to { about() }
+        )
+        PopupMenu(this, ui.btnMenu).apply {
+            actions.forEachIndexed { i, a -> menu.add(0, i, i, a.first) }
+            setOnMenuItemClickListener { actions[it.itemId].second(); true }
+        }.show()
+    }
+
+    private fun requireHs(v: Vehicle) {
+        if (v.session.bus != Bus.HS) throw NoResponse("ta funkcja działa tylko na HS-CAN")
+    }
+
+    private fun readReadiness() = operation("Testy gotowości") { v ->
+        requireHs(v)
+        val r = io { v.readiness() }
+        info("Testy gotowości", "Kontrolka MIL: ${if (r.mil) "włączona" else "wyłączona"}\nLiczba kodów: ${r.count}\n\n" +
+            r.monitors.joinToString("\n") { (n, done) -> "${if (done) "✓" else "…"} $n: ${if (done) "zakończony" else "niezakończony"}" })
+    }
+
+    private fun switchBus() {
+        val v = car ?: return toast("Najpierw połącz się z adapterem")
+        val to = if (v.session.bus == Bus.HS) Bus.MS else Bus.HS
+        confirm("Przełączyć na $to-CAN?",
+            "Potrzebny jest adapter z przełącznikiem HS/MS. NAJPIERW ustaw przełącznik na $to, potem potwierdź.\n\n" +
+                "Zwykły ELM327 bez przełącznika nadawałby ze złą prędkością i zakłócił komunikację w aucie. " +
+                "Rób to tylko na postoju, przy zgaszonym silniku. Każde nowe połączenie zaczyna od HS.") {
+            operation("Zmiana magistrali") {
+                io { v.session.selectBus(to) }
+                v.found.clear(); idents.clear()
+                renderModules()
+            }
+        }
+    }
+
+    private fun report(): String = buildString {
+        append("${getString(R.string.app_name)} ${BuildConfig.VERSION_NAME}\n")
+        append(DateFormat.getDateTimeInstance().format(Date())).append("\n")
+        append("Adapter: ${car?.session?.name ?: "brak"} ${car?.session?.version.orEmpty()}\n\nMODUŁY\n")
+        car?.found.orEmpty().forEach { append("${it.name} %03X\n${idents[it.tx].orEmpty()}\n".format(it.tx)) }
+        append("\nKODY BŁĘDÓW\n")
+        append(if (dtcRead) ui.tvDtcHint.text.toString() + "\n" else "nie odczytano\n")
+        dtcs.forEach { append("${it.source} ${it.code} ${it.state.label}: ${it.description}\n") }
+        append("\nKONSOLA (od najnowszych)\n").append(console.joinToString("\n"))
+    }
+
+    private fun about() {
+        val mail = getString(R.string.author_contact)
+        AlertDialog.Builder(this).setTitle(R.string.app_name)
+            .setMessage("Wersja ${BuildConfig.VERSION_NAME}\nAutor: ${getString(R.string.author_name)}\nKontakt: $mail\n\n" +
+                "Protokół i dane PID na podstawie OpenVolvoDiag (licencja MIT).\n\n" +
+                "Aplikacja nieoficjalna, niezwiązana z Volvo Cars.")
+            .setPositiveButton("OK", null)
+            .setNeutralButton("Napisz") { _, _ ->
+                try { startActivity(Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:$mail"))) }
+                catch (e: android.content.ActivityNotFoundException) { toast(mail) }
+            }.show()
+    }
+
+    private fun share(text: String) = startActivity(Intent.createChooser(
+        Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text), "Udostępnij"))
+
+    private fun info(title: String, text: String, share: Boolean = false) {
+        if (isFinishing || isDestroyed) return
+        AlertDialog.Builder(this).setTitle(title).setMessage(text).setPositiveButton("OK", null)
+            .apply { if (share) setNeutralButton("Udostępnij") { _, _ -> share(text) } }.show()
+    }
+
+    private fun confirm(title: String, text: String, yes: () -> Unit) {
+        AlertDialog.Builder(this).setTitle(title).setMessage(text)
+            .setPositiveButton("Tak") { _, _ -> yes() }.setNegativeButton("Anuluj", null).show()
+    }
+
+    private fun prompt(title: String, hint: String, ok: (String) -> Unit) {
+        val et = EditText(this).apply {
+            this.hint = hint
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
+        }
+        AlertDialog.Builder(this).setTitle(title).setView(et)
+            .setPositiveButton("Odczytaj") { _, _ -> ok(et.text.toString().trim()) }
+            .setNegativeButton("Anuluj", null).show()
+    }
+
+    private fun tabs() = listOf(ui.tabLive, ui.tabModules, ui.tabDtc, ui.tabConsole)
+
+    private fun showTab(i: Int) {
+        tab = i
+        listOf(ui.pageLive, ui.pageModules, ui.pageDtc, ui.pageConsole)
+            .forEachIndexed { n, p -> p.visibility = if (n == i) View.VISIBLE else View.GONE }
+        tabs().forEachIndexed { n, b ->
+            b.setBackgroundResource(if (n == i) R.drawable.bg_button_primary else R.drawable.bg_button_ghost)
+            b.setTextColor(getColor(if (n == i) R.color.on_accent else R.color.text_dim))
+        }
+        if (i == 3) ui.tvConsole.text = console.joinToString("\n")
+        poll()
+    }
+
+    private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
+}
