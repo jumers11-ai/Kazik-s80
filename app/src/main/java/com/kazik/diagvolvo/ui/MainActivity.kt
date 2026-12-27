@@ -107,7 +107,9 @@ class MainActivity : AppCompatActivity() {
         } catch (e: SecurityException) { emptyList() }
         // Adaptery OBD na początek listy.
         devices = devices.sortedByDescending { d ->
-            listOf("OBD", "ELM", "VLINK", "VGATE", "KONNWEI").any { d.name.orEmpty().contains(it, true) }
+            val n = d.name.orEmpty()
+            // Vgate ogłasza też nazwę "IOS-…" - to kanał BLE, z którym ta aplikacja się nie połączy.
+            !n.contains("IOS", true) && listOf("OBD", "ELM", "VLINK", "VGATE", "KONNWEI").any { n.contains(it, true) }
         }
         val names = devices.map { it.name ?: it.address } + SimulatorLink.Kind.values().map { it.label }
         ui.spinnerDevices.adapter =
@@ -485,6 +487,7 @@ class MainActivity : AppCompatActivity() {
             // OBDLink wybiera magistralę sam, więc ręczny przełącznik byłby zbędny.
             if (auto) null else
                 (if (car?.session?.bus == Bus.MS) "Wróć na HS-CAN" else "Przełącz na MS-CAN") to { switchBus() },
+            "Informacje o adapterze" to { adapterInfo() },
             "Udostępnij raport" to { share(report()) },
             "O aplikacji" to { about() }
         )
@@ -492,6 +495,14 @@ class MainActivity : AppCompatActivity() {
             actions.forEachIndexed { i, a -> menu.add(0, i, i, a.first) }
             setOnMenuItemClickListener { actions[it.itemId].second(); true }
         }.show()
+    }
+
+    private fun adapterInfo() {
+        val s = car?.session ?: return toast("Najpierw połącz się z adapterem")
+        info("Adapter", "Nazwa: ${s.name}\nWersja: ${s.version}\nUkład: ${s.chip.ifEmpty { "zwykły ELM327" }}\n\n" +
+            if (s.autoSwitch) "MS-CAN: obsługiwany, przełączanie automatyczne."
+            else "MS-CAN: brak automatycznego przełączania. Moduły komfortu są dostępne tylko, " +
+                "jeśli adapter ma ręczny przełącznik HS/MS.")
     }
 
     private fun hsReady(v: Vehicle) = v.session.autoSwitch || v.session.bus == Bus.HS
@@ -529,7 +540,7 @@ class MainActivity : AppCompatActivity() {
     private fun report(): String = buildString {
         append("${getString(R.string.app_name)} ${BuildConfig.VERSION_NAME}\n")
         append(DateFormat.getDateTimeInstance().format(Date())).append("\n")
-        append("Adapter: ${car?.session?.name ?: "brak"} ${car?.session?.version.orEmpty()}\n\nMODUŁY\n")
+        append("Adapter: ${car?.session?.name ?: "brak"} ${car?.session?.version.orEmpty()} ${car?.session?.chip.orEmpty()}\nMS-CAN automatycznie: ${if (car?.session?.autoSwitch == true) "tak" else "nie"}\n\nMODUŁY\n")
         car?.found.orEmpty().forEach { append("${it.name} ${it.bus} %03X\n".format(it.tx)).append(idents[it].orEmpty()).append("\n") }
         append("\nKODY BŁĘDÓW\n")
         append(if (dtcRead) ui.tvDtcHint.text.toString() + "\n" else "nie odczytano\n")

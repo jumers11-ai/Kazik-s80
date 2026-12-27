@@ -35,7 +35,10 @@ class DiagSession(private val link: ElmLink, private val log: (String) -> Unit =
         private set
     var bus = Bus.HS
         private set
-    /** Układ STN z MS-CAN (np. OBDLink MX+) sam przełącza się na piny 3/11. */
+    /** Adapter z MS-CAN (np. OBDLink MX+, Vgate vLinker) sam przełącza się na piny 3/11. */
+    /** Odpowiedź na STI, czyli układ zgodny ze STN. Pusta w zwykłym ELM327. */
+    var chip = ""
+        private set
     var autoSwitch = false
         private set
     private var stn = false
@@ -48,9 +51,13 @@ class DiagSession(private val link: ElmLink, private val log: (String) -> Unit =
         version = hello.firstOrNull { it.contains("ELM", true) || it.contains("OBD", true) }
             ?: hello.lastOrNull().orEmpty()
         for (c in listOf("ATE0", "ATL0", "ATS1", "ATH1", "ATCAF1", "ATAT1", "ATST64")) at(c)
-        stn = at("STI").any { it.uppercase().startsWith("STN") }
-        // Modele bez MS-CAN (np. OBDLink LX) odrzucają ten protokół. Samo STP nic nie nadaje.
-        autoSwitch = stn && at("STP53").none { it == "?" }
+        chip = at("STI").firstOrNull { it != "?" && it != "OK" }.orEmpty()
+        val genuine = chip.uppercase().startsWith("STN")
+        // Modele bez MS-CAN odrzucają STP53. Samo STP nic nie nadaje. Vgate nie musi
+        // przedstawiać się jako STN, a część klonów odpowiada OK na wszystko, dlatego
+        // poza STN wybrany protokół musi potwierdzić STPR.
+        autoSwitch = "OK" in at("STP53") && (genuine || at("STPR").any { it.trim() == "53" })
+        stn = genuine || autoSwitch
         configure(Bus.HS)
         bus = Bus.HS
     }

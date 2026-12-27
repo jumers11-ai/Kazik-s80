@@ -23,12 +23,14 @@ class ProtocolTest {
         Vehicle(DiagSession(Script(mapOf(*a))).apply { open() })
 
     /** Adapter zapisujący komendy: [sti] to odpowiedź na STI, [heard] to wynik nasłuchu. */
-    private class Recorder(val sti: String, val stp53: String, val heard: List<String>) : ElmLink {
+    private class Recorder(
+        val sti: String, val stp53: String, val heard: List<String>, val stpr: String = "?"
+    ) : ElmLink {
         val sent = mutableListOf<String>()
         override val name = "test"
         override fun command(cmd: String, timeoutMs: Long): List<String> {
             sent += cmd
-            return listOf(when (cmd) { "STI" -> sti; "STP53" -> stp53; else -> "OK" })
+            return listOf(when (cmd) { "STI" -> sti; "STP53" -> stp53; "STPR" -> stpr; else -> "OK" })
         }
         override fun monitor(durationMs: Long): List<String> { sent += "ATMA"; return heard }
         override fun close() {}
@@ -68,6 +70,19 @@ class ProtocolTest {
         val s = DiagSession(r).apply { open(); selectBus(Bus.MS) }
         assertEquals(Bus.MS, s.bus)
         assertTrue("ATSPB" in r.sent)
+    }
+
+    @Test fun vgateWithoutStnNameIsDetected() {
+        val s = DiagSession(Recorder("MIC3313 v2.2", "OK", traffic, "53")).apply { open() }
+        assertTrue(s.autoSwitch)
+        s.selectBus(Bus.MS)
+        assertEquals(Bus.MS, s.bus)
+    }
+
+    @Test fun cloneAnsweringOkToEverythingIsNotTrusted() {
+        val r = Recorder("OK", "OK", traffic, "OK")
+        assertFalse(DiagSession(r).apply { open() }.autoSwitch)
+        assertEquals("ATSP6", r.sent.last { it.startsWith("ATSP") || it == "STP33" })
     }
 
     @Test fun obdLinkWithoutMsCan() {
