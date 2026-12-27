@@ -2,7 +2,7 @@ package com.kazik.diagvolvo.obd
 
 import com.kazik.diagvolvo.elm.Bus
 
-/** Wzór na bajtach odpowiedzi: A, B, C… to kolejne bajty, X cała wartość, S wartość ze znakiem. */
+/** Wzór na bajtach odpowiedzi: A, B, C… to kolejne bajty, X cała wartość, S wartość ze znakiem, T dwa pierwsze bajty ze znakiem. */
 class Formula private constructor(private val root: (IntArray) -> Double) {
 
     /** null, gdy odpowiedź jest za krótka albo wynik nie jest liczbą. */
@@ -46,6 +46,7 @@ class Formula private constructor(private val root: (IntArray) -> Double) {
                 return when (c) {
                     'X' -> { d -> unsigned(d) }
                     'S' -> { d -> unsigned(d).let { if (d[0] >= 0x80) it - Math.pow(256.0, d.size.toDouble()) else it } }
+                    'T' -> { d -> (d[0] * 256 + d[1]).let { if (it >= 0x8000) it - 0x10000 else it }.toDouble() }
                     else -> { require(c <= 'P'); val n = c - 'A'; { d -> d[n].toDouble() } }
                 }
             }

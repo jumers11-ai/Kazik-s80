@@ -49,6 +49,7 @@ class DiagSession(private val link: ElmLink, private val log: (String) -> Unit =
     private var stn = false
     private var msVerified = false
     private var target = -1
+    private var flowControl = false
     private var d2 = false
     private var x29 = "" // nagłówek w trybie OBD 29-bitowym, pusty poza nim
     private var engine29 = 0x10
@@ -117,6 +118,7 @@ class DiagSession(private val link: ElmLink, private val log: (String) -> Unit =
             must("ATSPB")
         }
         target = -1
+        flowControl = false
     }
 
     @Synchronized
@@ -273,7 +275,7 @@ class DiagSession(private val link: ElmLink, private val log: (String) -> Unit =
     private fun line(b: List<Int>) = b.joinToString("") { "%02X".format(it) }
 
     /** Komenda AT z konsoli. Zmienia stan adaptera, więc cel jest ustawiany od nowa. */
-    fun rawAt(cmd: String): List<String> { leaveExtended(); return at(cmd).also { target = -1 } }
+    fun rawAt(cmd: String): List<String> { leaveExtended(); return at(cmd).also { target = -1; flowControl = false } }
 
     fun close() = link.close()
 
@@ -299,8 +301,11 @@ class DiagSession(private val link: ElmLink, private val log: (String) -> Unit =
         // Jawny Flow Control: bez niego moduły spoza 7E0-7E7 nie dosyłają dalszych ramek.
         // Najstarsze klony tych komend nie znają ("?") - wtedy zostaje tryb automatyczny.
         at("ATFCSH$id")
-        at("ATFCSD300000")
-        at("ATFCSM1")
+        if (!flowControl) { // wystarczy raz na protokół; każda komenda spowalnia odczyt live
+            at("ATFCSD300000")
+            at("ATFCSM1")
+            flowControl = true
+        }
         target = key
     }
 

@@ -188,11 +188,22 @@ class MainActivity : AppCompatActivity() {
             .setNegativeButton("Zamknij", null).show()
     }
 
+    private var ecmTried = 0L
+
+    private fun ecmFound(pids: Set<Int>) {
+        setLivePids(pids)
+        status("● ${car?.session?.name.orEmpty()}", Tone.OK)
+    }
+
+    private fun visibleKeys(): Set<String> {
+        val lm = ui.rvLive.layoutManager as GridLayoutManager
+        return liveAdapter.keys(lm.findFirstVisibleItemPosition(), lm.findLastVisibleItemPosition())
+    }
+
     private fun retryEcm() = operation("Szukanie sterownika silnika") { v ->
         val pids = io { try { v.findEcm() } catch (e: NoResponse) { null } catch (e: BusError) { null } }
         if (pids == null) return@operation ecmSilent()
-        setLivePids(pids)
-        status("● ${v.session.name}", Tone.OK)
+        ecmFound(pids)
         toast("Silnik odpowiada: ${v.session.ecmPath.label}")
     }
 
@@ -326,18 +337,34 @@ class MainActivity : AppCompatActivity() {
         val v = car ?: return
         if ((tab != 0 && !recorder.active) || !hsReady(v) || opJob?.isActive == true) return
         val items = shown()
-        if (items.isEmpty()) return
+        if (items.isEmpty() && livePids.isNotEmpty()) return
         val boost = items.any { it.key == BOOST }
         val pids = livePids.filter { p -> items.any { it.key == p.name } || (boost && (p == ObdPid.MAP || p == ObdPid.BARO)) }
-        val extras = extra.params().filter { p -> items.any { it.key == p.key } }.sortedBy { it.source }
+        val extras = extra.params().filter { p -> items.any { it.key == p.key } }.sortedWith(compareBy({ it.source }, { it.bus }, { it.tx })) // mniej przełączania między modułami
         pollJob = lifecycleScope.launch {
             val misses = mutableMapOf<String, Int>()
             var round = 0
             try {
+                // Zapłon mógł zostać włączony już po połączeniu.
+                if (livePids.isEmpty() && System.currentTimeMillis() - ecmTried > 20_000) {
+                    ecmTried = System.currentTimeMillis()
+                    val found = io { try { v.findEcm() } catch (e: NoResponse) { null } catch (e: BusError) { null } }
+                    if (!found.isNullOrEmpty()) {
+                        ecmFound(found)
+                        // Lista parametrów się zmieniła, więc odczyt musi ruszyć od nowa.
+                        ui.root.post { poll() }
+                        return@launch
+                    }
+                }
                 while (isActive) {
                     val begin = System.currentTimeMillis()
                     val values = mutableMapOf<String, Double?>()
+                    // Poza nagrywaniem czytamy tylko kafelki widoczne na ekranie - reszta spowalniałaby odczyt.
+                    val seen = if (recorder.active) null else visibleKeys()
                     suspend fun read(key: String, get: () -> Double?) {
+                        val needed = seen == null || key in seen ||
+                            (BOOST in seen && (key == ObdPid.MAP.name || key == ObdPid.BARO.name))
+                        if (!needed) return
                         // Milczący parametr nie może spowalniać pozostałych.
                         if ((misses[key] ?: 0) >= 3 && round % 12 != 0) return
                         val value = withContext(Dispatchers.IO) {
@@ -353,16 +380,16 @@ class MainActivity : AppCompatActivity() {
                     for (p in pids) read(p.name) { v.live(p) }
                     for (p in extras) read(p.key) { v.extra(p) }
                     val m = values[ObdPid.MAP.name]; val b = values[ObdPid.BARO.name]
-                    if (boost) {
+                    if (boost && (seen == null || BOOST in seen)) {
                         values[BOOST] = if (m != null && b != null) (m - b) / 100 else null
                         liveAdapter.update(BOOST, values[BOOST])
                     }
                     recorder.add(values)
                     round++
                     val rate = 1000.0 / maxOf(1, System.currentTimeMillis() - begin)
-                    ui.tvLiveEmpty.text = "Wybrano ${items.size} · %.1f odświeżeń/s".format(rate) +
+                    ui.tvLiveEmpty.text = "Wybrano ${items.size} · %.1f odświeżeń/s".format(rate) + (if (recorder.active) "" else " (widoczne)") +
                         if (recorder.active) " · nagrywanie %d:%02d".format(recorder.seconds / 60, recorder.seconds % 60) else ""
-                    delay(20)
+                    delay(if (values.isEmpty()) 300 else 20)
                 }
             } catch (e: IOException) {
                 lost(v, e)

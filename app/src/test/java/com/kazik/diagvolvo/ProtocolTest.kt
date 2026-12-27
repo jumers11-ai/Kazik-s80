@@ -318,6 +318,10 @@ class ProtocolTest {
         assertEquals(-3.0, f("(A-B)*-1", 5, 2)!!, 0.0)
         assertEquals(-1.0, f("S", 0xFF, 0xFF)!!, 0.0)
         assertEquals(-2.5, f("X/16-512", 0x1F, 0xD8)!!, 0.0)
+        // Surowa wartość z prawdziwego S80 D5 2008, kierownica prawie prosto.
+        assertEquals(2.2, P3.OTHER.first { it.id == 0x3302 }.value(intArrayOf(0, 22))!!, 0.001)
+        assertEquals(-90.0, P3.OTHER.first { it.id == 0x3302 }.value(intArrayOf(0xFC, 0x7C))!!, 0.001)
+        assertEquals(-45.0, f("T*45/1024", 0xFC, 0x00, 7, 7)!!, 0.001)
         assertNull(f("B", 1)); assertNull(f("A/0", 1)); assertNull(f("X"))
         for (bad in listOf("", "A+", "(A", "A B C)", "2..3", "Z")) assertNull(bad, Formula.parse(bad))
     }

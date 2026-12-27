@@ -68,7 +68,9 @@ object P3 {
         cem(0x4029, "Akumulator: temperatura", "°C", -40.0, 80.0, "A-40"),
         cem(0x411D, "Żądane napięcie ładowania", "V", 10.0, 16.0, "A/10"),
         bcm(0x2B0D, "Ciśnienie hamulców", "bar", 0.0, 150.0, "S/3"),
-        bcm(0x3302, "Kąt kierownicy", "°", -780.0, 780.0, "X/10-780"),
+        // V60 dodaje 7800 do surowej wartości; S80 z 2008 r. przy prostej kierownicy podał 22, czyli liczbę ze znakiem.
+        bcm(0x3302, "Kąt kierownicy", "°", -780.0, 780.0, "S/10"),
+        p(0x797, Bus.HS, 0x203A, "Kąt kierownicy (czujnik SAS)", "°", -780.0, 780.0, "T*45/1024"),
         bcm(0x2B06, "Koło lewe przednie", "km/h", 0.0, 250.0, "A"),
         bcm(0x2B07, "Koło prawe przednie", "km/h", 0.0, 250.0, "A"),
         bcm(0x2B08, "Koło lewe tylne", "km/h", 0.0, 250.0, "A"),

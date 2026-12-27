@@ -32,6 +32,9 @@ class LiveAdapter : RecyclerView.Adapter<LiveAdapter.VH>() {
         if (i >= 0) { items[i].value = value; notifyItemChanged(i) }
     }
 
+    fun keys(from: Int, to: Int): Set<String> =
+        if (from < 0) emptySet() else items.subList(from, minOf(to + 1, items.size)).map { it.key }.toSet()
+
     override fun getItemCount() = items.size
     override fun onCreateViewHolder(p: ViewGroup, t: Int) =
         VH(ItemLiveBinding.inflate(LayoutInflater.from(p.context), p, false))
