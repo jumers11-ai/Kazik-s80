@@ -19,7 +19,7 @@ class ExtraPage(private val ui: MainActivity) {
     private val slot get() = if (ui.sim != null) "demo" else "auto"
 
     fun params(): List<ExtraParam> =
-        prefs.getString(slot, "").orEmpty().lines().mapNotNull { ExtraParam.decode(it) }.distinctBy { it.key }
+        prefs.getString(slot, "").orEmpty().lines().mapNotNull { ExtraParam.decode(it) }.map { P3.refresh(it) }.distinctBy { it.key }
 
     private fun store(list: List<ExtraParam>) {
         prefs.edit().putString(slot, list.distinctBy { it.key }.joinToString("\n") { it.encode() }).apply()

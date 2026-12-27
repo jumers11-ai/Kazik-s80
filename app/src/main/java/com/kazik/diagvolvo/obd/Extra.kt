@@ -69,7 +69,16 @@ data class ExtraParam(
     val key: String get() = "$source:%X:$bus:%04X:$name".format(tx, id)
     val label: String get() = if (sure) name else "$name (?)"
     private val compiled by lazy { Formula.parse(formula) }
-    fun value(data: IntArray): Double? = compiled?.eval(data)
+    private val builtIn by lazy { P3.known(this)?.name == name }
+
+    fun value(data: IntArray): Double? = if (builtIn && missing(data)) null else compiled?.eval(data)
+
+    /** Sterownik zgłasza brak pomiaru skrajną wartością. FFFF w liczbie ze znakiem to zwykłe -1. */
+    private fun missing(d: IntArray): Boolean {
+        if (d.size != 2) return false
+        val raw = d[0] * 256 + d[1]
+        return raw == 0x7FFF || raw == if ('S' in formula) 0x8000 else 0xFFFF
+    }
 
     fun encode(): String = listOf(name.replace(Regex("[\t\n]"), " "), unit, min, max, source, "%X".format(tx), bus,
         "%04X".format(id), formula, sure).joinToString("\t")

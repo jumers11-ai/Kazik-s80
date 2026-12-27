@@ -232,6 +232,19 @@
                     android:layout_margin="3dp"
                     android:text="Nagrania"/>
             </LinearLayout>
+            <HorizontalScrollView
+                android:id="@+id/scrollModules"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:clipToPadding="false"
+                android:paddingHorizontal="9dp"
+                android:scrollbars="none">
+                <LinearLayout
+                    android:id="@+id/boxModules"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"/>
+            </HorizontalScrollView>
             <TextView
                 android:id="@+id/tvLiveEmpty"
                 android:layout_width="match_parent"

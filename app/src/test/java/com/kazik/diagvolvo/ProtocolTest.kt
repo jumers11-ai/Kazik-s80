@@ -464,6 +464,28 @@ class ProtocolTest {
         assertTrue(car().connectionTest().contains("Silnik odpowiada"))
     }
 
+    @Test fun valuesSeenInRealS80() {
+        fun p(id: Int) = P3.OTHER.first { it.id == id }
+        assertNull(p(0x2B35).value(intArrayOf(0x7F, 0xFF))) // pokazywało 1310,7 mm
+        assertNull(p(0x1E16).value(intArrayOf(0xFF, 0xFF))) // pokazywało przełożenie 16,0
+        assertEquals(4.148, p(0x1E19).value(intArrayOf(0x10, 0x34))!!, 0.001)
+        assertEquals(-0.001, p(0x2B11).value(intArrayOf(0xFF, 0xFF))!!, 1e-9) // -1 to prawdziwy pomiar
+        assertEquals(255.0, p(0x2B06).value(intArrayOf(0xFF))!!, 0.0)
+        assertEquals("N", P3.texts(p(0x6310))[2])
+    }
+
+    @Test fun savedParametersGetCorrectedFormulas() {
+        val angle = P3.OTHER.first { it.id == 0x3302 }
+        assertEquals(angle, P3.refresh(angle.copy(formula = "X/10-780")))
+        val disc = P3.OTHER.first { it.id == 0x2B37 }
+        assertEquals(disc, P3.refresh(disc.copy(name = "Tarcza tylna lewa: temperatura", unit = "°C")))
+        val soot = P3.ECM.first().copy(sure = true)
+        assertTrue(P3.refresh(soot).sure)
+        val own = angle.copy(name = "Mój parametr", formula = "X")
+        assertEquals(own, P3.refresh(own))
+        assertEquals(65535.0, own.value(intArrayOf(0xFF, 0xFF))!!, 0.0)
+    }
+
     @Test fun onlyReadsSkipConfirmation() {
         assertTrue(Vehicle.isReadOnly(intArrayOf(0x22, 0xF1, 0x90)))
         for (sid in listOf(0x04, 0x10, 0x11, 0x14, 0x27, 0x2E, 0x2F, 0x31))

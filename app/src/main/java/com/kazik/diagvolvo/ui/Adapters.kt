@@ -13,11 +13,21 @@ import java.util.Locale
 /** Kafelek danych live; [key] to nazwa ObdPid, BOOST albo klucz ExtraParam. */
 data class LiveItem(
     val key: String, val label: String, val unit: String,
-    val min: Double, val max: Double, var value: Double? = null
+    val min: Double, val max: Double, val module: String, val texts: Map<Int, String> = emptyMap(), var value: Double? = null
 )
 
 fun formatValue(v: Double): String =
-    String.format(Locale.getDefault(), if (v == Math.rint(v)) "%.0f" else "%.1f", v)
+    if (v == Math.rint(v)) decimals(v, 0) else decimals(v, 1)
+
+/** Zaokrąglone zero nie może mieć minusa. */
+private fun decimals(v: Double, n: Int): String {
+    val zero = Math.abs(v) < 0.5 * Math.pow(10.0, -n.toDouble())
+    return String.format(Locale.getDefault(), "%.${n}f", if (zero) 0.0 else v)
+}
+
+/** Małe zakresy (przyspieszenie, napięcie, przełożenie) potrzebują drugiego miejsca po przecinku. */
+fun LiveItem.text(v: Double): String = texts[v.toInt()]?.takeIf { v == Math.rint(v) }
+    ?: if (max - min <= 6 && v != Math.rint(v)) decimals(v, 2) else formatValue(v)
 
 class LiveAdapter : RecyclerView.Adapter<LiveAdapter.VH>() {
     class VH(val b: ItemLiveBinding) : RecyclerView.ViewHolder(b.root)
@@ -44,7 +54,7 @@ class LiveAdapter : RecyclerView.Adapter<LiveAdapter.VH>() {
         h.b.tvLabel.text = it.label
         h.b.tvUnit.text = it.unit
         val v = it.value
-        h.b.tvValue.text = if (v == null) "–" else formatValue(v)
+        h.b.tvValue.text = if (v == null) "–" else it.text(v)
         h.b.barValue.progress = if (v == null) 0
             else ((v - it.min) / (it.max - it.min) * 1000).coerceIn(0.0, 1000.0).toInt()
     }

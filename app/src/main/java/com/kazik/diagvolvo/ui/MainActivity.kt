@@ -10,9 +10,12 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.text.InputType
+import android.view.Gravity
 import android.view.View
 import android.widget.ArrayAdapter
+import android.widget.Button
 import android.widget.EditText
+import android.widget.LinearLayout
 import android.widget.PopupMenu
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
@@ -221,35 +224,79 @@ class MainActivity : AppCompatActivity() {
 
     /** Wszystko, co obsługuje auto; doładowanie jest wyliczane z dwóch PID-ów. */
     private fun available(): List<LiveItem> {
-        val items = livePids.map { LiveItem(it.name, it.label, it.unit, it.min, it.max) }.toMutableList()
-        if (hasBoost()) items.add(minOf(2, items.size), LiveItem(BOOST, "Doładowanie (MAP − atm.)", "bar", -1.0, 2.0))
-        if (car != null) extra.params().mapTo(items) { LiveItem(it.key, it.label, it.unit, it.min, it.max) }
+        val items = livePids.map { LiveItem(it.name, it.label, it.unit, it.min, it.max, "ECM") }.toMutableList()
+        if (hasBoost()) items.add(minOf(2, items.size), LiveItem(BOOST, "Doładowanie (MAP − atm.)", "bar", -1.0, 2.0, "ECM"))
+        if (car != null) extra.params().mapTo(items) { LiveItem(it.key, it.label, it.unit, it.min, it.max, moduleOf(it), P3.texts(it)) }
         return items
+    }
+
+    private fun moduleOf(p: ExtraParam) = if (p.source == Source.D2) "ECM"
+        else Vehicle.MODULES.firstOrNull { it.tx == p.tx && it.bus == p.bus }?.name ?: "%03X".format(p.tx)
+
+    /** Moduł wybrany w Live; pusty oznacza wszystkie. */
+    private fun moduleFilter(all: List<LiveItem>) =
+        prefs.getString("modul", "").orEmpty().takeIf { m -> all.any { it.module == m } }.orEmpty()
+
+    private fun setModule(name: String) {
+        if (recorder.active) return toast("Najpierw zatrzymaj nagrywanie")
+        prefs.edit().putString("modul", name).apply()
+        showLive()
+        ui.rvLive.scrollToPosition(0)
+        poll()
+    }
+
+    private fun renderModuleFilter(all: List<LiveItem>) {
+        val active = moduleFilter(all)
+        val names = all.map { it.module }.distinct()
+        ui.scrollModules.visibility = if (names.size < 2) View.GONE else View.VISIBLE
+        ui.boxModules.removeAllViews()
+        val dp = resources.displayMetrics.density
+        for (n in listOf("") + names) {
+            val on = n == active
+            val b = Button(this, null, 0, if (on) R.style.PrimaryButton else R.style.GhostButton)
+            b.text = if (n.isEmpty()) "Wszystkie" else "$n ${all.count { it.module == n }}"
+            b.contentDescription = if (n.isEmpty()) "Wszystkie moduły" else "Tylko moduł $n"
+            b.isSelected = on
+            b.gravity = Gravity.CENTER
+            b.setPadding((14 * dp).toInt(), 0, (14 * dp).toInt(), 0)
+            b.setOnClickListener { setModule(n) }
+            ui.boxModules.addView(b, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, (44 * dp).toInt())
+                .apply { val m = (3 * dp).toInt(); setMargins(m, m, m, m) })
+        }
     }
 
     internal fun recording() = recorder.active
     // Zapisujemy ukryte, a nie wybrane: PID-y nowego auta są wtedy domyślnie widoczne.
     private fun hidden(): Set<String> = prefs.getStringSet("ukryte", emptySet()).orEmpty()
-    private fun shown() = hidden().let { h -> available().filter { it.key !in h } }
+    private fun shown(): List<LiveItem> {
+        val h = hidden()
+        val all = available()
+        val module = moduleFilter(all)
+        return all.filter { it.key !in h && (module.isEmpty() || it.module == module) }
+    }
 
     internal fun showLive() {
         val items = shown()
+        val all = available()
+        renderModuleFilter(all)
         liveAdapter.submit(items)
         ui.tvLiveEmpty.text = when {
-            car != null && available().isEmpty() -> "Silnik nie podaje danych OBD. Włącz zapłon albo użyj „Więcej”."
+            car != null && all.isEmpty() -> "Silnik nie podaje danych OBD. Włącz zapłon albo użyj „Więcej”."
             car == null -> "Połącz się z autem. Zobaczysz tu parametry, które obsługuje sterownik silnika."
             items.isEmpty() -> "Nie wybrano żadnych danych. Naciśnij „Wybierz”."
-            else -> "Wybrano ${items.size} z ${available().size}. Mniej danych to szybsze odświeżanie."
+            else -> "Wybrano ${items.size} z ${all.size}. Mniej danych to szybsze odświeżanie."
         }
     }
 
     private fun pickLive() {
         if (recorder.active) return toast("Najpierw zatrzymaj nagrywanie")
-        val all = available()
-        if (all.isEmpty()) return toast("Najpierw połącz się z autem")
+        val everything = available()
+        if (everything.isEmpty()) return toast("Najpierw połącz się z autem")
+        val module = moduleFilter(everything)
+        val all = everything.filter { module.isEmpty() || it.module == module }
         val h = hidden()
         val on = BooleanArray(all.size) { all[it].key !in h }
-        fun save(selected: (Int) -> Boolean) {
+        fun save(all: List<LiveItem>, selected: (Int) -> Boolean) {
             // Ustawienia PID-ów, których to auto nie zgłasza, zostają bez zmian.
             val keys = all.map { it.key }
             val next = h.filter { it !in keys }.toSet() + keys.filterIndexed { i, _ -> !selected(i) }
@@ -257,17 +304,21 @@ class MainActivity : AppCompatActivity() {
             showLive()
             poll()
         }
-        AlertDialog.Builder(this).setTitle("Dane rzeczywiste")
+        AlertDialog.Builder(this).setTitle(if (module.isEmpty()) "Dane rzeczywiste" else "Dane rzeczywiste: $module")
             .setMultiChoiceItems(all.map { it.label }.toTypedArray(), on) { _, i, c -> on[i] = c }
-            .setPositiveButton("Pokaż") { _, _ -> save { on[it] } }
+            .setPositiveButton("Pokaż") { _, _ -> save(all) { on[it] } }
             .setNegativeButton("Anuluj", null)
             .setNeutralButton("Zestawy") { _, _ ->
                 val volvo = "Dane Volvo"
                 val names = listOf("Wszystkie") + PRESETS.keys + volvo
                 AlertDialog.Builder(this).setTitle("Zestawy danych").setItems(names.toTypedArray()) { _, n ->
                     val set = PRESETS[names[n]]
-                    val hits = all.indices.filter { i -> if (names[n] == volvo) ':' in all[i].key else set == null || all[i].key in set }
-                    if (hits.isEmpty()) toast("Auto nie obsługuje danych z tego zestawu") else save { it in hits }
+                    // Zestaw dotyczy całego auta, więc wraca widok wszystkich modułów.
+                    val hits = everything.indices.filter { i -> if (names[n] == volvo) ':' in everything[i].key else set == null || everything[i].key in set }
+                    if (hits.isEmpty()) toast("Auto nie obsługuje danych z tego zestawu") else {
+                        prefs.edit().putString("modul", "").apply()
+                        save(everything) { it in hits }
+                    }
                 }.show()
             }.show()
     }
@@ -455,6 +506,9 @@ class MainActivity : AppCompatActivity() {
                     v.found += m
                     idents[m] = io { v.identify(m) }.joinToString("\n") { "${it.first}: ${it.second}" }
                     renderModules()
+                    if (m.tx == Vehicle.ECM && livePids.isEmpty())
+                        io { try { v.findEcm() } catch (e: NoResponse) { null } catch (e: BusError) { null } }
+                            ?.takeIf { it.isNotEmpty() }?.let { ecmFound(it) }
                 }
             }
         } finally {

@@ -95,8 +95,9 @@ object P3 {
         p(0x760, Bus.HS, 0xDD02, "Napięcie w BCM", "V", 0.0, 16.0, "A/4"),
         p(0x756, Bus.HS, 0x2B33, "Hamulec postojowy: prąd lewy", "A", 0.0, 30.0, "X/100"),
         p(0x756, Bus.HS, 0x2B34, "Hamulec postojowy: prąd prawy", "A", 0.0, 30.0, "X/100"),
-        p(0x756, Bus.HS, 0x2B37, "Tarcza tylna lewa: temperatura", "°C", 0.0, 600.0, "X"),
-        p(0x756, Bus.HS, 0x2B38, "Tarcza tylna prawa: temperatura", "°C", 0.0, 600.0, "X"),
+        // V60 podaje tu °C, ale S80 przy zimnych hamulcach pokazał 319 po obu stronach; skala nieznana.
+        p(0x756, Bus.HS, 0x2B37, "Tarcza tylna lewa: wartość surowa", "", 0.0, 1000.0, "X"),
+        p(0x756, Bus.HS, 0x2B38, "Tarcza tylna prawa: wartość surowa", "", 0.0, 1000.0, "X"),
         p(0x730, Bus.HS, 0x4139, "Wspomaganie: prąd pompy", "A", 0.0, 127.0, "A/2"),
         p(0x730, Bus.HS, 0x413C, "Wspomaganie: obroty pompy", "obr/min", 0.0, 5100.0, "A*20"),
         p(0x730, Bus.HS, 0xD11C, "Wspomaganie: temp. pompy", "°C", -40.0, 150.0, "A-40"),
@@ -110,6 +111,28 @@ object P3 {
         p(0x7E3, Bus.MS, 0x9A00, "Ogrzewanie postojowe: temp. płynu", "°C", -40.0, 120.0, "A-40"),
         p(0x7E3, Bus.MS, 0x9A01, "Ogrzewanie postojowe: napięcie", "V", 0.0, 16.0, "A*127/2000")
     )
+
+    private val TABLE by lazy { (ECM + OTHER).associateBy { Triple(it.tx, it.bus, it.id) } }
+
+    fun known(p: ExtraParam): ExtraParam? = if (p.source == Source.DID) TABLE[Triple(p.tx, p.bus, p.id)] else null
+
+    /** Zapisana lista po aktualizacji aplikacji dostaje poprawione wzory; własne parametry zostają bez zmian. */
+    fun refresh(p: ExtraParam): ExtraParam {
+        val k = known(p) ?: return p
+        // Inna nazwa oznacza parametr dodany ręcznie.
+        return if (p.name == k.name || p.name in RENAMED) k.copy(sure = p.sure) else p
+    }
+
+    private val RENAMED = setOf("Tarcza tylna lewa: temperatura", "Tarcza tylna prawa: temperatura")
+
+    /** Słowne znaczenie wartości będących kodami. */
+    fun texts(p: ExtraParam): Map<Int, String> = if (known(p)?.name != p.name) emptyMap() else when (p.id) {
+        0x6310 -> mapOf(0 to "P", 1 to "R", 2 to "N", 3 to "D")
+        0x1E24 -> mapOf(0 to "otwarty", 1 to "poślizg", 3 to "zablok.")
+        0x411F -> mapOf(3 to "zapłon", 4 to "rozruch")
+        0xB112, 0xB113, 0xB114, 0xB115 -> mapOf(150 to "nic")
+        else -> emptyMap()
+    }
 
     // ---------------------------------------------------------- raport zdrowia
 
