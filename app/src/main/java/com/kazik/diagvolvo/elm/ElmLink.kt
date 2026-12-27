@@ -10,5 +10,9 @@ interface ElmLink {
     @Throws(IOException::class)
     fun command(cmd: String, timeoutMs: Long = 10_000): List<String>
 
+    /** Nasłuchuje magistrali (ATMA) przez [durationMs] i zwraca odebrane linie. */
+    @Throws(IOException::class)
+    fun monitor(durationMs: Long): List<String>
+
     fun close()
 }

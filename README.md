@@ -39,8 +39,17 @@ od społeczności i mają oznaczenie „ADRES NIEPEWNY”. Zacznij od odczytów,
 
 - Adapter: ELM327 z klasycznym Bluetooth, sparowany wcześniej w ustawieniach telefonu
   (PIN zwykle 1234 lub 0000). Adaptery tylko BLE i Wi-Fi nie są obsługiwane.
-- Moduły komfortu (klimatyzacja, drzwi, multimedia) są na MS-CAN i wymagają adaptera
-  z przełącznikiem HS/MS. **Nie włączaj MS-CAN ze zwykłym ELM327.**
+
+## MS-CAN: klimatyzacja, drzwi, multimedia
+
+Te moduły są na osobnej magistrali (piny 3 i 11, 125 kbit/s). Zwykły ELM327 ma podłączone
+tylko piny 6 i 14, więc żadna aplikacja ich przez niego nie odczyta. Potrzebny jest:
+
+- **OBDLink MX+** (Bluetooth): przełącza się sam, albo
+- **ELM327 z przełącznikiem HS/MS** i klasycznym Bluetooth: przełączasz ręcznie.
+
+W aplikacji: włącz zapłon, połącz się, **⋮ → Przełącz na MS-CAN**, potem **Moduły → Skanuj**.
+Aplikacja najpierw tylko nasłuchuje. Jeśli nie usłyszy poprawnego ruchu, niczego nie nada.
 
 ## Licencje
 

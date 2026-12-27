@@ -497,11 +497,22 @@ class MainActivity : AppCompatActivity() {
         val v = car ?: return toast("Najpierw połącz się z adapterem")
         val to = if (v.session.bus == Bus.HS) Bus.MS else Bus.HS
         confirm("Przełączyć na $to-CAN?",
-            "Potrzebny jest adapter z przełącznikiem HS/MS. NAJPIERW ustaw przełącznik na $to, potem potwierdź.\n\n" +
-                "Zwykły ELM327 bez przełącznika nadawałby ze złą prędkością i zakłócił komunikację w aucie. " +
-                "Rób to tylko na postoju, przy zgaszonym silniku. Każde nowe połączenie zaczyna od HS.") {
+            (if (v.session.autoSwitch) "Adapter przełączy się sam. "
+            else "NAJPIERW ustaw przełącznik adaptera na $to, potem potwierdź. " +
+                "Zwykły ELM327 bez przełącznika HS/MS nie ma połączenia z MS-CAN.\n\n" +
+                "Przed każdym nowym połączeniem ustaw przełącznik z powrotem na HS. ") +
+                "\n\nAplikacja najpierw posłucha magistrali. Rób to na postoju, z włączonym zapłonem i zgaszonym silnikiem.") {
             operation("Zmiana magistrali") {
-                io { v.session.selectBus(to) }
+                try {
+                    io { v.session.selectBus(to) }
+                } catch (e: BusError) {
+                    if (v.session.autoSwitch) throw e
+                    v.session.close()
+                    showDisconnected()
+                    info("Nie przełączono na $to-CAN",
+                        "${e.message}.\n\nRozłączyłem adapter. Ustaw przełącznik na HS i połącz się ponownie.")
+                    return@operation
+                }
                 v.found.clear(); idents.clear()
                 renderModules()
             }

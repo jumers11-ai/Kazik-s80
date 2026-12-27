@@ -17,6 +17,15 @@ object ElmFrames {
         u == "?" || ERRORS.any { u.contains(it) }
     }
 
+    private val FRAME = Regex("[0-9A-F]{3}( ?[0-9A-F]{2}){1,8}")
+
+    /** Wynik nasłuchu: liczba poprawnych ramek 11-bitowych i liczba linii z błędem. */
+    fun traffic(lines: List<String>): Pair<Int, Int> {
+        val up = lines.map { it.uppercase() }
+        return up.count { FRAME.matches(it) } to
+            up.count { it.contains("ERROR") && !it.startsWith("BUFFER") }
+    }
+
     /** Kompletne wiadomości od modułu o identyfikatorze [rx], w kolejności nadejścia. */
     fun messages(lines: List<String>, rx: Int): List<IntArray> {
         val out = mutableListOf<IntArray>()

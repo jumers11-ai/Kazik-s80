@@ -16,12 +16,34 @@ class BluetoothLink(device: BluetoothDevice) : ElmLink {
     override val name: String = device.name ?: device.address
 
     override fun command(cmd: String, timeoutMs: Long): List<String> {
+        send(cmd)
+        val sb = StringBuilder()
+        if (readUntilPrompt(sb, timeoutMs)) return lines(sb)
+        throw IOException("Adapter nie odpowiedział na $cmd")
+    }
+
+    override fun monitor(durationMs: Long): List<String> {
+        send("ATMA")
+        val sb = StringBuilder()
+        if (!readUntilPrompt(sb, durationMs)) {
+            output.write('\r'.code) // dowolny znak przerywa nasłuch
+            output.flush()
+            if (!readUntilPrompt(sb, 3_000)) throw IOException("Adapter nie zakończył nasłuchu")
+        }
+        return lines(sb)
+    }
+
+    private fun send(cmd: String) {
         // Resztki po poprzedniej komendzie nie mogą trafić do tej odpowiedzi.
         while (input.available() > 0) input.read(ByteArray(input.available()))
         output.write((cmd + "\r").toByteArray(Charsets.US_ASCII))
         output.flush()
+    }
 
-        val sb = StringBuilder()
+    private fun lines(sb: StringBuilder) = sb.toString().replace(">", "").split('\r', '\n')
+        .map { it.trim() }.filter { it.isNotEmpty() }
+
+    private fun readUntilPrompt(sb: StringBuilder, timeoutMs: Long): Boolean {
         val buf = ByteArray(1024)
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
@@ -33,12 +55,9 @@ class BluetoothLink(device: BluetoothDevice) : ElmLink {
             if (n < 0) throw IOException("Adapter zamknął połączenie")
             // Część klonów dorzuca bajty 0x00 - należy je ignorować.
             for (i in 0 until n) if (buf[i].toInt() != 0) sb.append(buf[i].toInt().toChar())
-            if (sb.contains('>')) {
-                return sb.toString().replace(">", "").split('\r', '\n')
-                    .map { it.trim() }.filter { it.isNotEmpty() }
-            }
+            if (sb.contains('>')) return true
         }
-        throw IOException("Adapter nie odpowiedział na $cmd")
+        return false
     }
 
     override fun close() {

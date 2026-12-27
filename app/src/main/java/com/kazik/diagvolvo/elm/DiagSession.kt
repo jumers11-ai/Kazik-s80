@@ -35,6 +35,10 @@ class DiagSession(private val link: ElmLink, private val log: (String) -> Unit =
         private set
     var bus = Bus.HS
         private set
+    /** Układ STN z MS-CAN (np. OBDLink MX+) sam przełącza się na piny 3/11. */
+    var autoSwitch = false
+        private set
+    private var stn = false
     private var target = -1
 
     fun open() {
@@ -43,17 +47,54 @@ class DiagSession(private val link: ElmLink, private val log: (String) -> Unit =
         version = hello.firstOrNull { it.contains("ELM", true) || it.contains("OBD", true) }
             ?: hello.lastOrNull().orEmpty()
         for (c in listOf("ATE0", "ATL0", "ATS1", "ATH1", "ATCAF1", "ATAT1", "ATST64")) at(c)
-        selectBus(Bus.HS)
+        stn = at("STI").any { it.uppercase().startsWith("STN") }
+        // Modele bez MS-CAN (np. OBDLink LX) odrzucają ten protokół. Samo STP nic nie nadaje.
+        autoSwitch = stn && at("STP53").none { it == "?" }
+        configure(Bus.HS)
+        bus = Bus.HS
     }
 
+    /**
+     * Przełącza magistralę. Najpierw tylko nasłuchuje: nadawanie ze złą prędkością
+     * zakłóciłoby komunikację w aucie. Po [BusError] adapter z ręcznym przełącznikiem
+     * trzeba rozłączyć, bo nie wiadomo, do której magistrali jest podpięty.
+     */
     fun selectBus(b: Bus) {
-        if (b == Bus.HS) {
+        try {
+            configure(b)
+            verify(b)
+            bus = b
+        } catch (e: BusError) {
+            if (autoSwitch) { configure(Bus.HS); bus = Bus.HS }
+            throw e
+        }
+    }
+
+    private fun verify(b: Bus) {
+        at("ATCSM1") // nasłuch bez potwierdzania ramek
+        at("ATCAF0")
+        at("ATCF000") // bez filtra po poprzednim module
+        at("ATCM000")
+        val lines = link.monitor(1_500)
+        log("> ATMA\n< ${lines.take(20).joinToString(" | ")}")
+        must("ATCAF1")
+        val (good, bad) = ElmFrames.traffic(lines)
+        if (good >= 3 && good > bad) return
+        // Na HS cisza jest dopuszczalna (uśpione auto), błędy ramek już nie.
+        if (b == Bus.HS && bad == 0) return
+        throw BusError(if (bad > 0) "na $b-CAN słychać błędy - adapter jest podpięty do innej magistrali"
+            else "na $b-CAN nie słychać ruchu - włącz zapłon; jeśli to nie pomoże, adapter nie ma połączenia z pinami 3 i 11")
+    }
+
+    private fun configure(b: Bus) {
+        if (stn && (b == Bus.HS || autoSwitch)) {
+            must(if (b == Bus.HS) "STP33" else "STP53")
+        } else if (b == Bus.HS) {
             must("ATSP6") // ISO 15765-4, 11 bit, 500 kbit/s
         } else {
             must("ATPBC004") // protokół użytkownika: 11 bit, 125 kbit/s
             must("ATSPB")
         }
-        bus = b
         target = -1
     }
 

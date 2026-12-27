@@ -24,6 +24,9 @@ class SimulatorLink(private val delayMs: Long = 15) : ElmLink {
     private var bus = Bus.HS
     private val t0 = System.currentTimeMillis()
 
+    override fun monitor(durationMs: Long): List<String> =
+        List(5) { "%03X 00 00 00 00 00 00 00 00".format(0x100 + it) }
+
     override fun close() {}
 
     override fun command(cmd: String, timeoutMs: Long): List<String> {
@@ -31,6 +34,7 @@ class SimulatorLink(private val delayMs: Long = 15) : ElmLink {
         val c = cmd.uppercase().replace(" ", "")
         if (c == "ATZ") return listOf("ELM327 v1.5 (demo)")
         if (c == "ATRV") return listOf("14.1V")
+        if (c.startsWith("ST")) return listOf("?")
         if (c.startsWith("AT")) {
             if (c.startsWith("ATSH")) header = c.drop(4).toInt(16)
             if (c == "ATSP6") bus = Bus.HS

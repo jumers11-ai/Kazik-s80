@@ -13,10 +13,63 @@ class ProtocolTest {
         override val name = "test"
         override fun command(cmd: String, timeoutMs: Long) =
             if (cmd.startsWith("AT")) listOf("OK") else answers[cmd] ?: listOf("NO DATA")
+        override fun monitor(durationMs: Long) = emptyList<String>()
         override fun close() {}
     }
     private fun scripted(vararg a: Pair<String, List<String>>) =
         Vehicle(DiagSession(Script(mapOf(*a))).apply { open() })
+
+    /** Adapter zapisujący komendy: [sti] to odpowiedź na STI, [heard] to wynik nasłuchu. */
+    private class Recorder(val sti: String, val stp53: String, val heard: List<String>) : ElmLink {
+        val sent = mutableListOf<String>()
+        override val name = "test"
+        override fun command(cmd: String, timeoutMs: Long): List<String> {
+            sent += cmd
+            return listOf(when (cmd) { "STI" -> sti; "STP53" -> stp53; else -> "OK" })
+        }
+        override fun monitor(durationMs: Long): List<String> { sent += "ATMA"; return heard }
+        override fun close() {}
+    }
+    private val traffic = List(4) { "12$it 00 11 22" }
+
+    @Test fun obdLinkSwitchesItself() {
+        val r = Recorder("STN2255 v5.10.3", "OK", traffic)
+        val s = DiagSession(r).apply { open() }
+        assertTrue(s.autoSwitch)
+        assertEquals("STP33", r.sent.last { it.startsWith("STP") })
+        s.selectBus(Bus.MS)
+        assertEquals(Bus.MS, s.bus)
+        assertEquals("STP53", r.sent.last { it.startsWith("STP") })
+    }
+
+    @Test fun obdLinkReturnsToHsWhenMsIsSilent() {
+        val r = Recorder("STN2255 v5.10.3", "OK", emptyList())
+        val s = DiagSession(r).apply { open() }
+        assertThrows(BusError::class.java) { s.selectBus(Bus.MS) }
+        assertEquals(Bus.HS, s.bus)
+        assertEquals("STP33", r.sent.last { it.startsWith("STP") })
+    }
+
+    @Test fun plainElmNeverTransmitsOnWrongBus() {
+        for (heard in listOf(emptyList(), listOf("CAN ERROR"), List(9) { "12$it 00 <RX ERROR" })) {
+            val r = Recorder("?", "?", heard)
+            val s = DiagSession(r).apply { open() }
+            assertFalse(s.autoSwitch)
+            assertThrows(BusError::class.java) { s.selectBus(Bus.MS) }
+            assertTrue(r.sent.all { it.startsWith("AT") || it.startsWith("ST") })
+        }
+    }
+
+    @Test fun manualSwitchWorksWhenTrafficIsHeard() {
+        val r = Recorder("?", "?", traffic)
+        val s = DiagSession(r).apply { open(); selectBus(Bus.MS) }
+        assertEquals(Bus.MS, s.bus)
+        assertTrue("ATSPB" in r.sent)
+    }
+
+    @Test fun obdLinkWithoutMsCan() {
+        assertFalse(DiagSession(Recorder("STN1155 v5.6.5", "?", traffic)).apply { open() }.autoSwitch)
+    }
 
     @Test fun multiFrameVin() {
         val v = scripted("0902" to listOf(
