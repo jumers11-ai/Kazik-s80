@@ -7,11 +7,11 @@ Autor: **Kazik** · kontakt: huminiakk@gmail.com
 
 ## Pobranie APK
 
-1. Otwórz zakładkę **Actions**, a w niej ostatni zielony przebieg **Build APK**.
-2. Na dole pobierz artefakt **Kazik-Diag-Volvo** (wymaga zalogowania do GitHuba).
+Pobierz **[Kazik-Diag-Volvo.apk](https://github.com/jumers11-ai/Kazik-s80/releases/latest/download/Kazik-Diag-Volvo.apk)** (zawsze najnowsza wersja, bez logowania) i otwórz na telefonie.
+Wszystkie wersje są w zakładce **[Releases](https://github.com/jumers11-ai/Kazik-s80/releases)**.
 3. Rozpakuj ZIP i zainstaluj `Kazik-Diag-Volvo.apk` na telefonie (Android 7.0 lub nowszy).
 
-Wypchnięcie tagu `v*` (np. `v1.0`) tworzy wydanie w zakładce **Releases** z plikiem APK.
+Nowe wydanie powstaje samo, gdy na `main` trafi nowy `versionName`. Opis pochodzi z `RELEASE_NOTES.md`.
 
 Od wersji 1.9 każdy APK ma ten sam podpis, więc nowszą wersję instaluje się na starszą bez utraty
 danych. Wersję 1.8 i starsze trzeba raz odinstalować. Klucz `signing/kazik.p12` jest zaszyfrowany,
